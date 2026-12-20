@@ -36,18 +36,18 @@ cl /O2 /LD tinyfiledialogs.c user32.lib comdlg32.lib ole32.lib shell32.lib /Fe:t
 ```lin
 import dialogs
 
-fun Main() {
+pub fun Main() {
 	let opts = dialogs.OpenFileOptions.New().WithTitle("Open Document").AddFilter(dialogs.FileFilter.New("Markdown", ["md", "markdown"]))
 
 	match dialogs.OpenFile(opts) {
-		.Ok(.Some(path)) => println("Selected: " + path)
-		.Ok(.None) => println("Cancelled")
-		.Err(e) => println("Dialog unavailable: " + e.ToString())
+		.Ok(.Some(path)) => Println("Selected: " + path)
+		.Ok(.None) => Println("Cancelled")
+		.Err(e) => Println("Dialog unavailable: " + e.ToString())
 	}
 
 	let msg = dialogs.MessageBoxOptions.New("Confirm Exit", "Save changes before quitting?").WithKind(.Question).WithButtons(.YesNoCancel)
 	if let .Ok(btn) = dialogs.MessageBox(msg) {
-		println("Button: " + btn.ToString())
+		Println("Button: " + btn.ToString())
 	}
 }
 ```
