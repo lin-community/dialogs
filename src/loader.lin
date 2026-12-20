@@ -140,6 +140,8 @@ struct TinyfdApi {
 	saveFileDialog: ffi.CFunc[(*U8, *U8, I32, ?*ffi.CVoid, ?*U8) -> ?*U8]
 	selectFolderDialog: ffi.CFunc[(*U8, *U8) -> ?*U8]
 	inputBox: ?ffi.CFunc[(*U8, *U8, ?*U8) -> ?*U8]
+	colorChooser: ?ffi.CFunc[(*U8, ?*U8, ?*U8, *U8) -> ?*U8]
+	beep: ?ffi.CFunc[() -> Unit]
 }
 
 fun RequireSymbol(handle: *ffi.CVoid, name: String) -> *ffi.CVoid ! DialogError {
@@ -163,6 +165,14 @@ fun LoadTinyfdFromHandle(handle: *ffi.CVoid, path: String) -> ^TinyfdApi ! Dialo
 	if let .Some(p) = DynSym(handle, "tinyfd_inputBox") {
 		optInput = .Some(p as ffi.CFunc[(*U8, *U8, ?*U8) -> ?*U8])
 	}
+	var optColor: ?ffi.CFunc[(*U8, ?*U8, ?*U8, *U8) -> ?*U8] = .None
+	if let .Some(p) = DynSym(handle, "tinyfd_colorChooser") {
+		optColor = .Some(p as ffi.CFunc[(*U8, ?*U8, ?*U8, *U8) -> ?*U8])
+	}
+	var optBeep: ?ffi.CFunc[() -> Unit] = .None
+	if let .Some(p) = DynSym(handle, "tinyfd_beep") {
+		optBeep = .Some(p as ffi.CFunc[() -> Unit])
+	}
 
 	.Ok(box TinyfdApi{
 		handle: handle
@@ -173,6 +183,8 @@ fun LoadTinyfdFromHandle(handle: *ffi.CVoid, path: String) -> ^TinyfdApi ! Dialo
 		saveFileDialog: pSave as ffi.CFunc[(*U8, *U8, I32, ?*ffi.CVoid, ?*U8) -> ?*U8]
 		selectFolderDialog: pFolder as ffi.CFunc[(*U8, *U8) -> ?*U8]
 		inputBox: optInput
+		colorChooser: optColor
+		beep: optBeep
 	})
 }
 

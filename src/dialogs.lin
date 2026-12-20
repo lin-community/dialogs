@@ -275,3 +275,49 @@ pub fun InputBox(opts: InputBoxOptions) -> ?String ! DialogError {
 		.None => .Ok(.None)
 	}
 }
+
+/// Opens a native color picker dialog.
+///
+/// Returns `.Ok(.Some(ColorRgb))` on selection, or `.Ok(.None)` if cancelled.
+pub fun ColorChooser(opts: ColorChooserOptions) -> ?ColorRgb ! DialogError {
+	try opts.Validate()
+	let api = try LoadTinyfdApi("")
+	let colorFn = match api.colorChooser {
+		.Some(f) => f
+		.None => return .Err(DialogError.SymbolNotFound("loaded tinyfiledialogs library does not export tinyfd_colorChooser"))
+	}
+
+	let cTitle = unsafe ffi.ToCString(SanitizeDialogText(opts.title))
+	defer {
+		unsafe ffi.Free(cTitle as *ffi.CVoid)
+	}
+	let cHexOpt: ?*U8 = if opts.defaultHex.Len() > 0 { .Some(unsafe ffi.ToCString(opts.defaultHex)) } else { .None }
+	defer {
+		if let .Some(p) = cHexOpt {
+			unsafe ffi.Free(p as *ffi.CVoid)
+		}
+	}
+
+	var outRgb: Array[U8, 3] = [0 as U8, 0 as U8, 0 as U8]
+	let resPtr = unsafe colorFn.Call(cTitle, cHexOpt, .None, &outRgb[0])
+	match resPtr {
+		.Some(p) => .Ok(.Some(ColorRgb{
+			r: outRgb[0]
+			g: outRgb[1]
+			b: outRgb[2]
+			hex: unsafe ffi.StringFromC(p)
+		}))
+		.None => .Ok(.None)
+	}
+}
+
+/// Emits a native system alert beep.
+pub fun Beep() -> Unit ! DialogError {
+	let api = try LoadTinyfdApi("")
+	let beepFn = match api.beep {
+		.Some(f) => f
+		.None => return .Err(DialogError.SymbolNotFound("loaded tinyfiledialogs library does not export tinyfd_beep"))
+	}
+	unsafe beepFn.Call()
+	.Ok(.())
+}

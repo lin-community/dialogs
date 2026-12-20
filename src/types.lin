@@ -500,3 +500,60 @@ def InputBoxOptions {
 		.Ok(.())
 	}
 }
+
+/// RGB color result returned by `ColorChooser`.
+pub struct ColorRgb {
+	pub r: U8
+	pub g: U8
+	pub b: U8
+	pub hex: String
+}
+
+/// Options for a native color chooser dialog.
+pub struct ColorChooserOptions {
+	pub title: String
+	pub defaultHex: String
+}
+
+fun IsHexDigit(b: U8) -> Bool {
+	b >= 48 as U8 && b <= 57 as U8 || b >= 65 as U8 && b <= 70 as U8 || b >= 97 as U8 && b <= 102 as U8
+}
+
+def ColorChooserOptions {
+	/// Creates a new `ColorChooserOptions` with default `#FFFFFF` initial color.
+	pub fun New(title: String) -> ColorChooserOptions {
+		ColorChooserOptions{ title: title; defaultHex: "" }
+	}
+
+	/// Sets the initial hex color in `#RRGGBB` format (for example `"#3366FF"`).
+
+	pub fun WithDefaultHex(self, hex: String) -> ColorChooserOptions {
+		var next = self
+		next.defaultHex = hex
+		next
+	}
+
+	/// Validates color chooser options.
+
+	pub fun Validate(self) -> Unit ! DialogError {
+		if TrimAscii(self.title).Len() == 0 {
+			return .Err(DialogError.InvalidArgument("color chooser title must not be empty"))
+		}
+		if HasNulByte(self.title) || HasNulByte(self.defaultHex) {
+			return .Err(DialogError.InvalidArgument("color chooser text must not contain NUL bytes"))
+		}
+		if self.defaultHex.Len() > 0 {
+			if self.defaultHex.Len() != 7 || self.defaultHex.ByteAt(0) != 35 as U8 {
+				return .Err(DialogError.InvalidArgument("defaultHex must be in #RRGGBB format"))
+			}
+			var i: I64 = 1
+			for i < 7 {
+				if !IsHexDigit(self.defaultHex.ByteAt(i)) {
+					return .Err(DialogError.InvalidArgument("defaultHex contains non-hex characters"))
+				}
+				i += 1
+			}
+		}
+		.Ok(.())
+	}
+}

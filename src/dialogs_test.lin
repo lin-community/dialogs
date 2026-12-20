@@ -396,3 +396,47 @@ fun TestDynamicLibraryResolutionAndGracefulErrors(t: ^testing.Test) {
 		icon.Exit()
 	}
 }
+
+@Test
+fun TestColorChooserOptionsValidationAndHeadless(t: ^testing.Test) {
+	let validDefault = ColorChooserOptions.New("Pick Color")
+	match validDefault.Validate() {
+		.Ok(_) => t.Assert(true)
+		.Err(_) => t.Assert(false)
+	}
+
+	let validHex = ColorChooserOptions.New("Pick Color").WithDefaultHex("#33aBFF")
+	match validHex.Validate() {
+		.Ok(_) => t.Assert(true)
+		.Err(_) => t.Assert(false)
+	}
+
+	let emptyTitle = ColorChooserOptions.New("   ")
+	match emptyTitle.Validate() {
+		.Ok(_) => t.Assert(false)
+		.Err(e) => t.Equal(e.kind.ToString(), "invalid argument")
+	}
+
+	let badHexPrefix = ColorChooserOptions.New("Pick Color").WithDefaultHex("3366FF")
+	match badHexPrefix.Validate() {
+		.Ok(_) => t.Assert(false)
+		.Err(e) => t.Equal(e.kind.ToString(), "invalid argument")
+	}
+
+	let badHexChar = ColorChooserOptions.New("Pick Color").WithDefaultHex("#33GGFF")
+	match badHexChar.Validate() {
+		.Ok(_) => t.Assert(false)
+		.Err(e) => t.Equal(e.kind.ToString(), "invalid argument")
+	}
+
+	if !IsDialogLibraryAvailable() {
+		match ColorChooser(validHex) {
+			.Ok(_) => t.Assert(false)
+			.Err(e) => t.Equal(e.kind.ToString(), "library not found")
+		}
+		match Beep() {
+			.Ok(_) => t.Assert(false)
+			.Err(e) => t.Equal(e.kind.ToString(), "library not found")
+		}
+	}
+}
