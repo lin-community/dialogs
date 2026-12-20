@@ -1,0 +1,493 @@
+//! System tray menu tree model, validation, and `libtray` FFI bridge.
+
+import std.ffi
+
+const MAX_TRAY_MENU_DEPTH: I64 = 8
+
+/// C ABI layout matching `struct tray_menu` in `tray.h`.
+@ReprC
+pub struct CTrayMenu {
+	pub text: ?*U8
+	pub disabled: ffi.CInt
+	pub checked: ffi.CInt
+	pub cb: ?*ffi.CVoid
+	pub context: ?*ffi.CVoid
+	pub submenu: ?*CTrayMenu
+}
+
+/// C ABI layout matching `struct tray` in `tray.h`.
+@ReprC
+pub struct CTray {
+	pub icon: ?*U8
+	pub menu: ?*CTrayMenu
+}
+
+/// Declarative entry in a system tray popup menu (regular item, checkbox, submenu, or separator).
+pub struct TrayMenuItem {
+	pub id: String
+	pub label: String
+	pub disabled: Bool
+	pub checked: Bool
+	pub isSeparator: Bool
+	pub children: List[TrayMenuItem]
+}
+
+fun CloneMenuItems(items: List[TrayMenuItem]) -> List[TrayMenuItem] {
+	let out: List[TrayMenuItem] = []
+	var i: I64 = 0
+	for i < items.Len() {
+		let it = items[i]
+		out.Push(TrayMenuItem{
+			id: it.id
+			label: it.label
+			disabled: it.disabled
+			checked: it.checked
+			isSeparator: it.isSeparator
+			children: CloneMenuItems(it.children)
+		})
+		i += 1
+	}
+	out
+}
+
+def TrayMenuItem {
+	/// Creates a standard clickable tray menu item.
+	pub fun Item(id: String, label: String) -> TrayMenuItem {
+		TrayMenuItem{
+			id: id
+			label: label
+			disabled: false
+			checked: false
+			isSeparator: false
+			children: []
+		}
+	}
+
+	/// Creates a checkable tray menu item with initial `checked` state.
+
+	pub fun Checkbox(id: String, label: String, checked: Bool) -> TrayMenuItem {
+		TrayMenuItem{
+			id: id
+			label: label
+			disabled: false
+			checked: checked
+			isSeparator: false
+			children: []
+		}
+	}
+
+	/// Creates a submenu item containing `children`.
+
+	pub fun Submenu(id: String, label: String, children: List[TrayMenuItem]) -> TrayMenuItem {
+		TrayMenuItem{
+			id: id
+			label: label
+			disabled: false
+			checked: false
+			isSeparator: false
+			children: CloneMenuItems(children)
+		}
+	}
+
+	/// Creates a visual horizontal divider (`"-"` in `libtray`).
+
+	pub fun Separator() -> TrayMenuItem {
+		TrayMenuItem{
+			id: ""
+			label: "-"
+			disabled: false
+			checked: false
+			isSeparator: true
+			children: []
+		}
+	}
+
+	pub fun WithDisabled(self, disabled: Bool) -> TrayMenuItem {
+		var next = self
+		next.disabled = disabled
+		next
+	}
+
+	pub fun WithChecked(self, checked: Bool) -> TrayMenuItem {
+		var next = self
+		next.checked = checked
+		next
+	}
+}
+
+/// Declarative configuration for a system tray icon and its context menu tree.
+pub struct TrayConfig {
+	pub iconPath: String
+	pub tooltip: String
+	pub title: String
+	pub menu: List[TrayMenuItem]
+}
+
+fun HasSeenId(seen: List[String], id: String) -> Bool {
+	var i: I64 = 0
+	for i < seen.Len() {
+		if seen[i] == id { return true }
+		i += 1
+	}
+	false
+}
+
+fun ValidateMenuTree(items: List[TrayMenuItem], depth: I64, seenIds: List[String]) -> Unit ! DialogError {
+	if depth > MAX_TRAY_MENU_DEPTH {
+		return .Err(DialogError.InvalidMenu("tray menu nesting exceeds maximum depth of " + I64ToString(MAX_TRAY_MENU_DEPTH)))
+	}
+	var i: I64 = 0
+	for i < items.Len() {
+		let it = items[i]
+		if it.isSeparator {
+			if it.children.Len() > 0 {
+				return .Err(DialogError.InvalidMenu("tray separator must not have submenu children"))
+			}
+		} else {
+			let cleanId = TrimAscii(it.id)
+			if cleanId.Len() == 0 {
+				return .Err(DialogError.InvalidMenu("tray menu item must have a non-empty id"))
+			}
+			if HasNulByte(it.id) || HasNulByte(it.label) {
+				return .Err(DialogError.InvalidMenu("tray menu item must not contain NUL bytes"))
+			}
+			if TrimAscii(it.label).Len() == 0 {
+				return .Err(DialogError.InvalidMenu("tray menu item '" + it.id + "' must have a non-empty label"))
+			}
+			if it.label == "-" {
+				return .Err(DialogError.InvalidMenu("tray menu item '" + it.id + "' label '-' is reserved for separators"))
+			}
+			if HasSeenId(seenIds, cleanId) {
+				return .Err(DialogError.InvalidMenu("duplicate tray menu item id: " + cleanId))
+			}
+			seenIds.Push(cleanId)
+			if it.children.Len() > 0 {
+				try ValidateMenuTree(it.children, depth + 1, seenIds)
+			}
+		}
+		i += 1
+	}
+	.Ok(.())
+}
+
+fun FindItemRecursive(items: List[TrayMenuItem], id: String) -> ?TrayMenuItem {
+	var i: I64 = 0
+	for i < items.Len() {
+		let it = items[i]
+		if !it.isSeparator && it.id == id { return .Some(it) }
+		if it.children.Len() > 0 {
+			if let .Some(found) = FindItemRecursive(it.children, id) {
+				return .Some(found)
+			}
+		}
+		i += 1
+	}
+	.None
+}
+
+fun CollectIdsRecursive(items: List[TrayMenuItem], out: List[String]) {
+	var i: I64 = 0
+	for i < items.Len() {
+		let it = items[i]
+		if !it.isSeparator {
+			out.Push(it.id)
+		}
+		if it.children.Len() > 0 {
+			CollectIdsRecursive(it.children, out)
+		}
+		i += 1
+	}
+}
+
+fun UpdateItemFlagRecursive(items: List[TrayMenuItem], id: String, setChecked: Bool, checkedVal: Bool, disabledVal: Bool) -> Bool {
+	var i: I64 = 0
+	for i < items.Len() {
+		var it = items[i]
+		if !it.isSeparator && it.id == id {
+			if setChecked {
+				it.checked = checkedVal
+			} else {
+				it.disabled = disabledVal
+			}
+			items[i] = it
+			return true
+		}
+		if it.children.Len() > 0 {
+			if UpdateItemFlagRecursive(it.children, id, setChecked, checkedVal, disabledVal) {
+				items[i] = it
+				return true
+			}
+		}
+		i += 1
+	}
+	false
+}
+
+def TrayConfig {
+	/// Creates a new `TrayConfig` referencing `iconPath`.
+	pub fun New(iconPath: String) -> TrayConfig {
+		TrayConfig{
+			iconPath: iconPath
+			tooltip: ""
+			title: ""
+			menu: []
+		}
+	}
+
+	pub fun WithTooltip(self, tooltip: String) -> TrayConfig {
+		var next = self
+		next.tooltip = tooltip
+		next
+	}
+
+	pub fun WithTitle(self, title: String) -> TrayConfig {
+		var next = self
+		next.title = title
+		next
+	}
+
+	pub fun AddItem(self, item: TrayMenuItem) -> TrayConfig {
+		var next = self
+		let copied = CloneMenuItems(self.menu)
+		copied.Push(item)
+		next.menu = copied
+		next
+	}
+
+	pub fun WithMenu(self, items: List[TrayMenuItem]) -> TrayConfig {
+		var next = self
+		next.menu = CloneMenuItems(items)
+		next
+	}
+
+	/// Validates icon path, strings, nesting depth, labels, and menu item ID uniqueness.
+
+	pub fun Validate(self) -> Unit ! DialogError {
+		if TrimAscii(self.iconPath).Len() == 0 {
+			return .Err(DialogError.InvalidMenu("tray iconPath must not be empty"))
+		}
+		if HasNulByte(self.iconPath) || HasNulByte(self.tooltip) || HasNulByte(self.title) {
+			return .Err(DialogError.InvalidMenu("tray config strings must not contain NUL bytes"))
+		}
+		let seen: List[String] = []
+		try ValidateMenuTree(self.menu, 1, seen)
+		.Ok(.())
+	}
+
+	/// Finds a non-separator menu item by `id` anywhere in the menu tree.
+
+	pub fun FindItem(self, id: String) -> ?TrayMenuItem {
+		FindItemRecursive(self.menu, id)
+	}
+
+	/// Returns all non-separator item IDs in depth-first traversal order.
+
+	pub fun FlattenItemIds(self) -> List[String] {
+		let out: List[String] = []
+		CollectIdsRecursive(self.menu, out)
+		out
+	}
+}
+
+/// Manages unmanaged C allocations for a marshaled `CTray` tree so every allocation is freed cleanly.
+struct NativeTrayBuffer {
+	cTray: *CTray
+	allocs: List[*ffi.CVoid]
+}
+
+fun AllocCMenuArray(items: List[TrayMenuItem], allocs: List[*ffi.CVoid]) -> *CTrayMenu {
+	let count = items.Len() + 1 // null-terminated sentinel entry
+	let elemSize = SizeOf[CTrayMenu]()
+	let raw = unsafe ffi.AllocBytes(count * elemSize)
+	allocs.Push(raw)
+	let arr = raw as *CTrayMenu
+
+	var i: I64 = 0
+	for i < items.Len() {
+		let it = items[i]
+		let label = if it.isSeparator { "-" } else { it.label }
+		let cText = unsafe ffi.ToCString(label)
+		allocs.Push(cText as *ffi.CVoid)
+		let subPtr: ?*CTrayMenu = if it.children.Len() > 0 { .Some(AllocCMenuArray(it.children, allocs)) } else { .None }
+		unsafe {
+			arr[i] = CTrayMenu{
+				text: .Some(cText)
+				disabled: if it.disabled { 1 as ffi.CInt } else { 0 as ffi.CInt }
+				checked: if it.checked { 1 as ffi.CInt } else { 0 as ffi.CInt }
+				cb: .None
+				context: .None
+				submenu: subPtr
+			}
+		}
+		i += 1
+	}
+	// Sentinel entry (zero-initialized by AllocBytes, text = None).
+	arr
+}
+
+fun BuildNativeTrayBuffer(cfg: TrayConfig) -> NativeTrayBuffer {
+	let allocs: List[*ffi.CVoid] = []
+	let rawTray = unsafe ffi.AllocBytes(SizeOf[CTray]())
+	allocs.Push(rawTray)
+	let cTray = rawTray as *CTray
+
+	let cIcon = unsafe ffi.ToCString(NormalizePath(cfg.iconPath, HostOsName()))
+	allocs.Push(cIcon as *ffi.CVoid)
+	let cMenu = AllocCMenuArray(cfg.menu, allocs)
+	unsafe {
+		cTray[0] = CTray{ icon: .Some(cIcon); menu: .Some(cMenu) }
+	}
+	NativeTrayBuffer{ cTray: cTray; allocs: allocs }
+}
+
+fun FreeNativeTrayBuffer(buf: NativeTrayBuffer) {
+	var i: I64 = 0
+	for i < buf.allocs.Len() {
+		unsafe ffi.Free(buf.allocs[i])
+		i += 1
+	}
+}
+
+/// System tray icon controller combining a validated pure model with an optional `libtray` FFI bridge.
+pub struct TrayIcon {
+	config: TrayConfig
+	nativeActive: Bool
+	api: ?^TrayApi
+	nativeBuf: ?NativeTrayBuffer
+}
+
+def TrayIcon {
+	/// Validates `config` and constructs a `TrayIcon` handle without opening any native UI yet.
+	///
+	/// Call `InitNative()` to attach the icon to the host desktop tray via `libtray`.
+	pub fun Create(config: TrayConfig) -> TrayIcon ! DialogError {
+		try config.Validate()
+		.Ok(TrayIcon{
+			config: config
+			nativeActive: false
+			api: .None
+			nativeBuf: .None
+		})
+	}
+
+	/// Returns the current `TrayConfig` snapshot.
+
+	pub fun Config(self) -> TrayConfig {
+		self.config
+	}
+
+	/// Returns `true` if `InitNative()` succeeded and the tray has not been exited.
+
+	pub fun IsNativeActive(self) -> Bool {
+		self.nativeActive
+	}
+
+	/// Updates the tray tooltip text in the model.
+
+	pub fun SetTooltip(var self, tooltip: String) -> Unit ! DialogError {
+		if HasNulByte(tooltip) {
+			return .Err(DialogError.InvalidArgument("tooltip must not contain NUL bytes"))
+		}
+		self.config.tooltip = tooltip
+		.Ok(.())
+	}
+
+	/// Updates the tray icon path in the model.
+
+	pub fun SetIcon(var self, iconPath: String) -> Unit ! DialogError {
+		if TrimAscii(iconPath).Len() == 0 || HasNulByte(iconPath) {
+			return .Err(DialogError.InvalidMenu("tray iconPath must be non-empty and NUL-free"))
+		}
+		self.config.iconPath = iconPath
+		.Ok(.())
+	}
+
+	/// Toggles the `checked` state of menu item `id`, returning `true` if found.
+
+	pub fun SetChecked(var self, id: String, checked: Bool) -> Bool {
+		UpdateItemFlagRecursive(self.config.menu, id, true, checked, false)
+	}
+
+	/// Toggles the `disabled` state of menu item `id`, returning `true` if found.
+
+	pub fun SetDisabled(var self, id: String, disabled: Bool) -> Bool {
+		UpdateItemFlagRecursive(self.config.menu, id, false, false, disabled)
+	}
+
+	/// Dynamically loads `libtray` and initializes the native OS tray icon.
+	///
+	/// Returns `.Err(.LibraryNotFound)` cleanly when `libtray` is not installed.
+
+	pub fun InitNative(var self) -> Unit ! DialogError {
+		try self.config.Validate()
+		let api = try LoadTrayApi("")
+		let buf = BuildNativeTrayBuffer(self.config)
+		let initFn = api.trayInit
+		let rc = unsafe initFn.Call(buf.cTray as *ffi.CVoid)
+		if rc < 0 {
+			FreeNativeTrayBuffer(buf)
+			return .Err(DialogError.BackendFailed("tray_init returned error code " + I64ToString(rc as I64)))
+		}
+		if let .Some(oldBuf) = self.nativeBuf {
+			FreeNativeTrayBuffer(oldBuf)
+		}
+		self.api = .Some(api)
+		self.nativeBuf = .Some(buf)
+		self.nativeActive = true
+		.Ok(.())
+	}
+
+	/// Pushes the current `TrayConfig` (icon + menu state) to the active native tray.
+
+	pub fun Update(var self) -> Unit ! DialogError {
+		if !self.nativeActive {
+			return .Err(DialogError.TrayNotInitialized("tray icon is not initialized; call InitNative() first"))
+		}
+		let api = match self.api {
+			.Some(a) => a
+			.None => return .Err(DialogError.TrayNotInitialized("missing tray native api handle"))
+		}
+		let nextBuf = BuildNativeTrayBuffer(self.config)
+		let updFn = api.trayUpdate
+		unsafe updFn.Call(nextBuf.cTray as *ffi.CVoid)
+		if let .Some(oldBuf) = self.nativeBuf {
+			FreeNativeTrayBuffer(oldBuf)
+		}
+		self.nativeBuf = .Some(nextBuf)
+		.Ok(.())
+	}
+
+	/// Runs one iteration of the native tray event loop (`blocking = false` for non-blocking poll).
+	/// Returns `true` while the tray remains running, or `false` when exiting.
+
+	pub fun Loop(var self, blocking: Bool) -> Bool ! DialogError {
+		if !self.nativeActive {
+			return .Err(DialogError.TrayNotInitialized("tray icon is not initialized; call InitNative() first"))
+		}
+		let api = match self.api {
+			.Some(a) => a
+			.None => return .Err(DialogError.TrayNotInitialized("missing tray native api handle"))
+		}
+		let loopFn = api.trayLoop
+		let flag: I32 = if blocking { 1 } else { 0 }
+		let rc = unsafe loopFn.Call(flag)
+		.Ok(rc == 0)
+	}
+
+	/// Tears down the native tray icon (if active) and frees all marshaled C buffers.
+
+	pub fun Exit(var self) {
+		if self.nativeActive {
+			if let .Some(api) = self.api {
+				let exitFn = api.trayExit
+				unsafe exitFn.Call()
+			}
+			self.nativeActive = false
+		}
+		if let .Some(buf) = self.nativeBuf {
+			FreeNativeTrayBuffer(buf)
+			self.nativeBuf = .None
+		}
+		self.api = .None
+	}
+}

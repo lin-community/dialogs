@@ -1,0 +1,332 @@
+//! Pure helpers for filter serialization, path normalization, C-string escaping, and backend selection.
+
+fun AppendUniqueStr(list: List[String], item: String) {
+	if item.Len() == 0 { return }
+	var i: I64 = 0
+	for i < list.Len() {
+		if list[i] == item { return }
+		i += 1
+	}
+	list.Push(item)
+}
+
+fun IsAsciiSpaceByte(b: U8) -> Bool {
+	b == b' ' || b == b'\t' || b == b'\r' || b == b'\n'
+}
+
+/// Trims leading and trailing ASCII whitespace from `s`.
+pub fun TrimAscii(s: String) -> String {
+	var start: I64 = 0
+	var end = s.Len()
+	for start < end && IsAsciiSpaceByte(s.ByteAt(start)) {
+		start += 1
+	}
+	for end > start && IsAsciiSpaceByte(s.ByteAt(end - 1)) {
+		end -= 1
+	}
+	s.Slice(start, end)
+}
+
+/// Returns `true` if `s` contains an embedded NUL byte (`0x00`).
+pub fun HasNulByte(s: String) -> Bool {
+	var i: I64 = 0
+	for i < s.Len() {
+		if s.ByteAt(i) == 0 as U8 { return true }
+		i += 1
+	}
+	false
+}
+
+/// Lowercases ASCII letters in `s`.
+pub fun ToLowerAscii(s: String) -> String {
+	let sb = StringBuilder.New()
+	var i: I64 = 0
+	for i < s.Len() {
+		let b = s.ByteAt(i)
+		if b >= b'A' && b <= b'Z' {
+			sb.AppendByte((b as I64 + 32) as U8)
+		} else {
+			sb.AppendByte(b)
+		}
+		i += 1
+	}
+	sb.Build()
+}
+
+/// Normalizes a file extension (e.g., `" *.PNG "` -> `"png"`, `".tar.gz"` -> `"tar.gz"`).
+pub fun NormalizeExtension(ext: String) -> String {
+	var s = ToLowerAscii(TrimAscii(ext))
+	if s.Len() >= 2 && s.ByteAt(0) == b'*' && s.ByteAt(1) == b'.' {
+		s = s.Slice(2, s.Len())
+	}
+	for s.Len() > 0 && s.ByteAt(0) == b'.' {
+		s = s.Slice(1, s.Len())
+	}
+	s
+}
+
+/// Checks whether a normalized extension contains only safe characters (`a-z`, `0-9`, `.`, `-`, `_`, `+`, or `"*"`).
+pub fun IsSafeExtension(ext: String) -> Bool {
+	if ext.Len() == 0 { return false }
+	if ext == "*" { return true }
+	var i: I64 = 0
+	for i < ext.Len() {
+		let b = ext.ByteAt(i)
+		let ok = b >= b'a' && b <= b'z' || b >= b'0' && b <= b'9' || b == b'.' || b == b'-' || b == b'_' || b == b'+'
+		if !ok { return false }
+		i += 1
+	}
+	true
+}
+
+/// Flattens and deduplicates all glob patterns (`*.ext`) across `filters` for `tinyfiledialogs`.
+pub fun FormatFilterPatterns(filters: List[FileFilter]) -> List[String] {
+	let out: List[String] = []
+	var i: I64 = 0
+	for i < filters.Len() {
+		let pats = filters[i].Patterns()
+		var j: I64 = 0
+		for j < pats.Len() {
+			AppendUniqueStr(out, pats[j])
+			j += 1
+		}
+		i += 1
+	}
+	out
+}
+
+/// Builds a human-readable filter description (e.g., `"Images (*.png, *.jpg)"`).
+pub fun FormatFilterDescription(filters: List[FileFilter], explicitDescription: String) -> String {
+	let trimmed = TrimAscii(explicitDescription)
+	if trimmed.Len() > 0 { return trimmed }
+	if filters.Len() == 0 { return "" }
+	let sb = StringBuilder.New()
+	var i: I64 = 0
+	for i < filters.Len() {
+		if i > 0 {
+			sb.Append("; ")
+		}
+		let f = filters[i]
+		sb.Append(f.name)
+		let pats = f.Patterns()
+		if pats.Len() > 0 {
+			sb.Append(" (")
+			var j: I64 = 0
+			for j < pats.Len() {
+				if j > 0 {
+					sb.Append(", ")
+				}
+				sb.Append(pats[j])
+				j += 1
+			}
+			sb.Append(")")
+		}
+		i += 1
+	}
+	sb.Build()
+}
+
+/// Serializes `filters` into NFD-compatible semicolon/comma syntax (e.g., `"png,jpg;pdf"`).
+pub fun SerializeNfdFilters(filters: List[FileFilter]) -> String {
+	let sb = StringBuilder.New()
+	var i: I64 = 0
+	var writtenGroups: I64 = 0
+	for i < filters.Len() {
+		let exts = filters[i].extensions
+		if exts.Len() > 0 {
+			if writtenGroups > 0 {
+				sb.Append(";")
+			}
+			var j: I64 = 0
+			for j < exts.Len() {
+				if j > 0 {
+					sb.Append(",")
+				}
+				sb.Append(exts[j])
+				j += 1
+			}
+			writtenGroups += 1
+		}
+		i += 1
+	}
+	sb.Build()
+}
+
+/// Normalizes path separators for `osName` (`"windows"` -> `\\`, otherwise `/`) and collapses duplicate separators.
+pub fun NormalizePath(path: String, osName: String) -> String {
+	let trimmed = TrimAscii(path)
+	if trimmed.Len() == 0 { return "" }
+	let isWin = osName == "windows"
+	let sep = if isWin { b'\\' } else { b'/' }
+
+	let sb = StringBuilder.New()
+	var i: I64 = 0
+	var prevSep = false
+	for i < trimmed.Len() {
+		let b = trimmed.ByteAt(i)
+		let isSep = b == b'/' || b == b'\\'
+		if isSep {
+			// Preserve UNC prefix `\\server` on Windows
+			if isWin && i == 1 && prevSep {
+				sb.AppendByte(sep)
+			} else if !prevSep {
+				sb.AppendByte(sep)
+			}
+			prevSep = true
+		} else {
+			sb.AppendByte(b)
+			prevSep = false
+		}
+		i += 1
+	}
+	var out = sb.Build()
+	// Strip trailing separator unless root ("/" or "C:\")
+	for out.Len() > 1 && out.ByteAt(out.Len() - 1) == sep {
+		if isWin && out.Len() == 3 && out.ByteAt(1) == b':' { break }
+		out = out.Slice(0, out.Len() - 1)
+	}
+	out
+}
+
+/// Joins an optional directory path and default file name for `osName`.
+pub fun JoinDefaultPath(dir: String, fileName: String, osName: String) -> String {
+	let normDir = NormalizePath(dir, osName)
+	let cleanFile = TrimAscii(fileName)
+	if normDir.Len() == 0 { return cleanFile }
+	if cleanFile.Len() == 0 { return normDir }
+	let sep = if osName == "windows" { "\\" } else { "/" }
+	if normDir.EndsWith(sep) { return normDir + cleanFile }
+	normDir + sep + cleanFile
+}
+
+/// Splits pipe-delimited multi-select paths returned by `tinyfd_openFileDialog(..., allowMultiple = 1)`.
+pub fun SplitMultiPaths(raw: String) -> List[String] {
+	let out: List[String] = []
+	if raw.Len() == 0 { return out }
+	var start: I64 = 0
+	var i: I64 = 0
+	for i <= raw.Len() {
+		if i == raw.Len() || raw.ByteAt(i) == b'|' {
+			let part = raw.Slice(start, i)
+			if part.Len() > 0 {
+				out.Push(part)
+			}
+			start = i + 1
+		}
+		i += 1
+	}
+	out
+}
+
+/// Escapes control characters, backslashes, and quotes for safe C-string representation and strips NUL bytes.
+pub fun EscapeCString(s: String) -> String {
+	let sb = StringBuilder.New()
+	var i: I64 = 0
+	for i < s.Len() {
+		let b = s.ByteAt(i)
+		if b == 0 as U8 {
+			// Strip embedded NUL bytes
+		} else if b == b'\\' {
+			sb.Append("\\\\")
+		} else if b == b'"' {
+			sb.Append("\\\"")
+		} else if b == b'\n' {
+			sb.Append("\\n")
+		} else if b == b'\r' {
+			sb.Append("\\r")
+		} else if b == b'\t' {
+			sb.Append("\\t")
+		} else {
+			sb.AppendByte(b)
+		}
+		i += 1
+	}
+	sb.Build()
+}
+
+/// Sanitizes dialog titles and messages by stripping NUL bytes and replacing shell-unsafe quotes/backticks
+/// that `tinyfiledialogs` rejects on Unix zenity/osascript backends.
+pub fun SanitizeDialogText(s: String) -> String {
+	let sb = StringBuilder.New()
+	var i: I64 = 0
+	for i < s.Len() {
+		let b = s.ByteAt(i)
+		if b == 0 as U8 {
+			// Skip NUL
+		} else if b == b'"' || b == b'`' {
+			sb.AppendByte(b'\'')
+		} else {
+			sb.AppendByte(b)
+		}
+		i += 1
+	}
+	sb.Build()
+}
+
+/// Returns the ordered list of candidate shared library names/paths for `tinyfiledialogs`.
+///
+/// Order of precedence: `overridePath` > `envPath` (`LIN_DIALOGS_LIB`) > platform standard paths.
+pub fun ResolveDialogLibraryCandidates(overridePath: String, envPath: String, osName: String) -> List[String] {
+	let list: List[String] = []
+	AppendUniqueStr(list, TrimAscii(overridePath))
+	AppendUniqueStr(list, TrimAscii(envPath))
+
+	if osName == "windows" {
+		AppendUniqueStr(list, "tinyfiledialogs.dll")
+		AppendUniqueStr(list, "libtinyfiledialogs.dll")
+		AppendUniqueStr(list, "tinyfd.dll")
+	} else if osName == "macos" || osName == "darwin" {
+		AppendUniqueStr(list, "libtinyfiledialogs.dylib")
+		AppendUniqueStr(list, "libtinyfd.dylib")
+		AppendUniqueStr(list, "/opt/homebrew/lib/libtinyfiledialogs.dylib")
+		AppendUniqueStr(list, "/usr/local/lib/libtinyfiledialogs.dylib")
+	} else {
+		AppendUniqueStr(list, "libtinyfiledialogs.so")
+		AppendUniqueStr(list, "libtinyfiledialogs.so.3")
+		AppendUniqueStr(list, "libtinyfd.so")
+		AppendUniqueStr(list, "/usr/lib/x86_64-linux-gnu/libtinyfiledialogs.so")
+		AppendUniqueStr(list, "/usr/lib/aarch64-linux-gnu/libtinyfiledialogs.so")
+		AppendUniqueStr(list, "/usr/local/lib/libtinyfiledialogs.so")
+	}
+	list
+}
+
+/// Returns the ordered list of candidate shared library names/paths for `libtray`.
+///
+/// Order of precedence: `overridePath` > `envPath` (`LIN_TRAY_LIB`) > platform standard paths.
+pub fun ResolveTrayLibraryCandidates(overridePath: String, envPath: String, osName: String) -> List[String] {
+	let list: List[String] = []
+	AppendUniqueStr(list, TrimAscii(overridePath))
+	AppendUniqueStr(list, TrimAscii(envPath))
+
+	if osName == "windows" {
+		AppendUniqueStr(list, "tray.dll")
+		AppendUniqueStr(list, "libtray.dll")
+	} else if osName == "macos" || osName == "darwin" {
+		AppendUniqueStr(list, "libtray.dylib")
+		AppendUniqueStr(list, "/opt/homebrew/lib/libtray.dylib")
+		AppendUniqueStr(list, "/usr/local/lib/libtray.dylib")
+	} else {
+		AppendUniqueStr(list, "libtray.so")
+		AppendUniqueStr(list, "/usr/lib/x86_64-linux-gnu/libtray.so")
+		AppendUniqueStr(list, "/usr/lib/aarch64-linux-gnu/libtray.so")
+		AppendUniqueStr(list, "/usr/local/lib/libtray.so")
+	}
+	list
+}
+
+/// Selects a human-readable backend descriptor for diagnostics and runtime capability reporting.
+pub fun SelectBackendName(osName: String, dialogLibAvailable: Bool, trayLibAvailable: Bool) -> String {
+	let platform = if osName == "windows" {
+		"win32"
+	} else if osName == "macos" || osName == "darwin" {
+		"cocoa"
+	} else if osName == "linux" {
+		"gtk/zenity"
+	} else {
+		"unsupported"
+	}
+	let dStatus = if dialogLibAvailable { "tinyfiledialogs" } else { "none" }
+	let tStatus = if trayLibAvailable { "libtray" } else { "none" }
+	platform + " (dialogs=" + dStatus + ", tray=" + tStatus + ")"
+}

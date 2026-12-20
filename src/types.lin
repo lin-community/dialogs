@@ -1,0 +1,502 @@
+//! High-level option structs and enums for file dialogs, message boxes, and notifications.
+
+/// Named file extension filter (e.g., `"Images"` with `["png", "jpg"]`).
+pub struct FileFilter {
+	pub name: String
+	pub extensions: List[String]
+}
+
+def FileFilter {
+	/// Creates a `FileFilter`, normalizing each extension (stripping leading `*.` / `.` and lowercasing ASCII).
+	pub fun New(name: String, extensions: List[String]) -> FileFilter {
+		let cleaned: List[String] = []
+		var i: I64 = 0
+		for i < extensions.Len() {
+			let norm = NormalizeExtension(extensions[i])
+			if norm.Len() > 0 {
+				AppendUniqueStr(cleaned, norm)
+			}
+			i += 1
+		}
+		FileFilter{ name: name; extensions: cleaned }
+	}
+
+	/// Returns glob patterns (`"*.ext"`) for this filter.
+
+	pub fun Patterns(self) -> List[String] {
+		let out: List[String] = []
+		var i: I64 = 0
+		for i < self.extensions.Len() {
+			let ext = self.extensions[i]
+			if ext == "*" {
+				out.Push("*.*")
+			} else {
+				out.Push("*." + ext)
+			}
+			i += 1
+		}
+		out
+	}
+
+	/// Validates that the filter has a non-empty name and at least one safe extension.
+
+	pub fun Validate(self) -> Unit ! DialogError {
+		if TrimAscii(self.name).Len() == 0 {
+			return .Err(DialogError.InvalidFilter("file filter name must not be empty"))
+		}
+		if self.extensions.Len() == 0 {
+			return .Err(DialogError.InvalidFilter("file filter '" + self.name + "' must specify at least one extension"))
+		}
+		var i: I64 = 0
+		for i < self.extensions.Len() {
+			let ext = self.extensions[i]
+			if !IsSafeExtension(ext) {
+				return .Err(DialogError.InvalidFilter("invalid file filter extension: " + ext))
+			}
+			i += 1
+		}
+		.Ok(.())
+	}
+}
+
+/// Options for opening one or multiple files via a native file chooser.
+pub struct OpenFileOptions {
+	pub title: String
+	pub defaultPath: String
+	pub filters: List[FileFilter]
+	pub filterDescription: String
+	pub allowMultiple: Bool
+}
+
+def OpenFileOptions {
+	/// Creates default `OpenFileOptions`.
+	pub fun New() -> OpenFileOptions {
+		OpenFileOptions{
+			title: "Open File"
+			defaultPath: ""
+			filters: []
+			filterDescription: ""
+			allowMultiple: false
+		}
+	}
+
+	pub fun WithTitle(self, title: String) -> OpenFileOptions {
+		var next = self
+		next.title = title
+		next
+	}
+
+	pub fun WithDefaultPath(self, path: String) -> OpenFileOptions {
+		var next = self
+		next.defaultPath = path
+		next
+	}
+
+	pub fun AddFilter(self, filter: FileFilter) -> OpenFileOptions {
+		var next = self
+		let copied: List[FileFilter] = []
+		var i: I64 = 0
+		for i < self.filters.Len() {
+			copied.Push(self.filters[i])
+			i += 1
+		}
+		copied.Push(filter)
+		next.filters = copied
+		next
+	}
+
+	pub fun WithFilterDescription(self, description: String) -> OpenFileOptions {
+		var next = self
+		next.filterDescription = description
+		next
+	}
+
+	pub fun WithAllowMultiple(self, allow: Bool) -> OpenFileOptions {
+		var next = self
+		next.allowMultiple = allow
+		next
+	}
+
+	/// Validates options and every attached `FileFilter`.
+
+	pub fun Validate(self) -> Unit ! DialogError {
+		if HasNulByte(self.title) || HasNulByte(self.defaultPath) || HasNulByte(self.filterDescription) {
+			return .Err(DialogError.InvalidArgument("open file options must not contain NUL bytes"))
+		}
+		var i: I64 = 0
+		for i < self.filters.Len() {
+			try self.filters[i].Validate()
+			i += 1
+		}
+		.Ok(.())
+	}
+}
+
+/// Options for choosing a save destination path via a native save dialog.
+pub struct SaveFileOptions {
+	pub title: String
+	pub defaultPath: String
+	pub defaultFileName: String
+	pub filters: List[FileFilter]
+	pub filterDescription: String
+}
+
+def SaveFileOptions {
+	/// Creates default `SaveFileOptions`.
+	pub fun New() -> SaveFileOptions {
+		SaveFileOptions{
+			title: "Save File"
+			defaultPath: ""
+			defaultFileName: ""
+			filters: []
+			filterDescription: ""
+		}
+	}
+
+	pub fun WithTitle(self, title: String) -> SaveFileOptions {
+		var next = self
+		next.title = title
+		next
+	}
+
+	pub fun WithDefaultPath(self, path: String) -> SaveFileOptions {
+		var next = self
+		next.defaultPath = path
+		next
+	}
+
+	pub fun WithDefaultFileName(self, fileName: String) -> SaveFileOptions {
+		var next = self
+		next.defaultFileName = fileName
+		next
+	}
+
+	pub fun AddFilter(self, filter: FileFilter) -> SaveFileOptions {
+		var next = self
+		let copied: List[FileFilter] = []
+		var i: I64 = 0
+		for i < self.filters.Len() {
+			copied.Push(self.filters[i])
+			i += 1
+		}
+		copied.Push(filter)
+		next.filters = copied
+		next
+	}
+
+	pub fun WithFilterDescription(self, description: String) -> SaveFileOptions {
+		var next = self
+		next.filterDescription = description
+		next
+	}
+
+	/// Combines `defaultPath` and `defaultFileName` normalized for `osName`.
+
+	pub fun ResolvedDefaultPath(self, osName: String) -> String {
+		JoinDefaultPath(self.defaultPath, self.defaultFileName, osName)
+	}
+
+	/// Validates options and every attached `FileFilter`.
+
+	pub fun Validate(self) -> Unit ! DialogError {
+		if HasNulByte(self.title) || HasNulByte(self.defaultPath) || HasNulByte(self.defaultFileName) || HasNulByte(self.filterDescription) {
+			return .Err(DialogError.InvalidArgument("save file options must not contain NUL bytes"))
+		}
+		if self.defaultFileName.Contains("/") || self.defaultFileName.Contains("\\") {
+			return .Err(DialogError.InvalidArgument("defaultFileName must not contain path separators"))
+		}
+		var i: I64 = 0
+		for i < self.filters.Len() {
+			try self.filters[i].Validate()
+			i += 1
+		}
+		.Ok(.())
+	}
+}
+
+/// Options for choosing a directory via a native folder picker.
+pub struct FolderOptions {
+	pub title: String
+	pub defaultPath: String
+}
+
+def FolderOptions {
+	/// Creates default `FolderOptions`.
+	pub fun New() -> FolderOptions {
+		FolderOptions{ title: "Select Folder"; defaultPath: "" }
+	}
+
+	pub fun WithTitle(self, title: String) -> FolderOptions {
+		var next = self
+		next.title = title
+		next
+	}
+
+	pub fun WithDefaultPath(self, path: String) -> FolderOptions {
+		var next = self
+		next.defaultPath = path
+		next
+	}
+
+	/// Validates folder dialog options.
+
+	pub fun Validate(self) -> Unit ! DialogError {
+		if HasNulByte(self.title) || HasNulByte(self.defaultPath) {
+			return .Err(DialogError.InvalidArgument("folder options must not contain NUL bytes"))
+		}
+		.Ok(.())
+	}
+}
+
+/// Icon and severity classification for message boxes and desktop notifications.
+pub enum MessageBoxKind {
+	Info
+	Warning
+	Error
+	Question
+}
+
+def MessageBoxKind {
+	/// Returns the `tinyfiledialogs` icon identifier (`"info"`, `"warning"`, `"error"`, or `"question"`).
+	pub fun ToTinyfdIcon(self) -> String {
+		match self {
+			.Info => "info"
+			.Warning => "warning"
+			.Error => "error"
+			.Question => "question"
+		}
+	}
+
+	/// Returns the `tinyfd_notifyPopup` icon identifier (`"info"`, `"warning"`, or `"error"`).
+
+	pub fun ToNotifyIcon(self) -> String {
+		match self {
+			.Info => "info"
+			.Warning => "warning"
+			.Error => "error"
+			.Question => "info"
+		}
+	}
+}
+
+def MessageBoxKind: ToString {
+	pub fun ToString(self) -> String {
+		self.ToTinyfdIcon()
+	}
+}
+
+/// Button set displayed by a native message box.
+pub enum MessageButtons {
+	Ok
+	OkCancel
+	YesNo
+	YesNoCancel
+}
+
+def MessageButtons {
+	/// Returns the `tinyfiledialogs` dialog type string.
+	pub fun ToTinyfdType(self) -> String {
+		match self {
+			.Ok => "ok"
+			.OkCancel => "okcancel"
+			.YesNo => "yesno"
+			.YesNoCancel => "yesnocancel"
+		}
+	}
+}
+
+def MessageButtons: ToString {
+	pub fun ToString(self) -> String {
+		self.ToTinyfdType()
+	}
+}
+
+/// Button clicked by the user to dismiss a native message box.
+pub enum DialogButton {
+	Ok
+	Cancel
+	Yes
+	No
+}
+
+def DialogButton {
+	/// Maps a `tinyfd_messageBox` integer return code (`0`, `1`, `2`) back to `DialogButton`.
+	pub fun FromTinyfdCode(buttons: MessageButtons, code: I32) -> DialogButton {
+		match buttons {
+			.Ok => .Ok
+			.OkCancel => {
+				if code == 1 {
+					.Ok
+				} else {
+					.Cancel
+				}
+			}
+			.YesNo => {
+				if code == 1 {
+					.Yes
+				} else {
+					.No
+				}
+			}
+			.YesNoCancel => {
+				if code == 1 {
+					.Yes
+				} else if code == 2 {
+					.No
+				} else {
+					.Cancel
+				}
+			}
+		}
+	}
+}
+
+def DialogButton: ToString {
+	pub fun ToString(self) -> String {
+		match self {
+			.Ok => "ok"
+			.Cancel => "cancel"
+			.Yes => "yes"
+			.No => "no"
+		}
+	}
+}
+
+/// Options for displaying a native modal message box.
+pub struct MessageBoxOptions {
+	pub title: String
+	pub message: String
+	pub kind: MessageBoxKind
+	pub buttons: MessageButtons
+	pub defaultButton: I32
+}
+
+def MessageBoxOptions {
+	/// Creates a new `MessageBoxOptions` with `.Info` icon and `.Ok` button.
+	pub fun New(title: String, message: String) -> MessageBoxOptions {
+		MessageBoxOptions{
+			title: title
+			message: message
+			kind: .Info
+			buttons: .Ok
+			defaultButton: 1
+		}
+	}
+
+	pub fun WithKind(self, kind: MessageBoxKind) -> MessageBoxOptions {
+		var next = self
+		next.kind = kind
+		next
+	}
+
+	pub fun WithButtons(self, buttons: MessageButtons) -> MessageBoxOptions {
+		var next = self
+		next.buttons = buttons
+		next
+	}
+
+	/// Sets the `tinyfd` default button index (`0` = cancel/no, `1` = ok/yes, `2` = no in yesnocancel).
+
+	pub fun WithDefaultButton(self, code: I32) -> MessageBoxOptions {
+		var next = self
+		next.defaultButton = code
+		next
+	}
+
+	/// Validates message box options.
+
+	pub fun Validate(self) -> Unit ! DialogError {
+		if TrimAscii(self.title).Len() == 0 {
+			return .Err(DialogError.InvalidArgument("message box title must not be empty"))
+		}
+		if TrimAscii(self.message).Len() == 0 {
+			return .Err(DialogError.InvalidArgument("message box message must not be empty"))
+		}
+		if HasNulByte(self.title) || HasNulByte(self.message) {
+			return .Err(DialogError.InvalidArgument("message box text must not contain NUL bytes"))
+		}
+		if self.defaultButton < 0 || self.defaultButton > 2 {
+			return .Err(DialogError.InvalidArgument("defaultButton must be 0, 1, or 2"))
+		}
+		.Ok(.())
+	}
+}
+
+/// Options for posting a native desktop notification banner/toast.
+pub struct NotifyOptions {
+	pub title: String
+	pub message: String
+	pub kind: MessageBoxKind
+}
+
+def NotifyOptions {
+	/// Creates a new desktop notification with `.Info` severity.
+	pub fun New(title: String, message: String) -> NotifyOptions {
+		NotifyOptions{ title: title; message: message; kind: .Info }
+	}
+
+	pub fun WithKind(self, kind: MessageBoxKind) -> NotifyOptions {
+		var next = self
+		next.kind = kind
+		next
+	}
+
+	/// Validates desktop notification options.
+
+	pub fun Validate(self) -> Unit ! DialogError {
+		if TrimAscii(self.title).Len() == 0 {
+			return .Err(DialogError.InvalidArgument("notification title must not be empty"))
+		}
+		if TrimAscii(self.message).Len() == 0 {
+			return .Err(DialogError.InvalidArgument("notification message must not be empty"))
+		}
+		if HasNulByte(self.title) || HasNulByte(self.message) {
+			return .Err(DialogError.InvalidArgument("notification text must not contain NUL bytes"))
+		}
+		.Ok(.())
+	}
+}
+
+/// Options for a native single-line input or password prompt dialog.
+pub struct InputBoxOptions {
+	pub title: String
+	pub message: String
+	pub defaultInput: String
+	pub password: Bool
+}
+
+def InputBoxOptions {
+	/// Creates a new `InputBoxOptions`.
+	pub fun New(title: String, message: String) -> InputBoxOptions {
+		InputBoxOptions{
+			title: title
+			message: message
+			defaultInput: ""
+			password: false
+		}
+	}
+
+	pub fun WithDefaultInput(self, value: String) -> InputBoxOptions {
+		var next = self
+		next.defaultInput = value
+		next
+	}
+
+	pub fun WithPassword(self, masked: Bool) -> InputBoxOptions {
+		var next = self
+		next.password = masked
+		next
+	}
+
+	/// Validates input box options.
+
+	pub fun Validate(self) -> Unit ! DialogError {
+		if TrimAscii(self.title).Len() == 0 {
+			return .Err(DialogError.InvalidArgument("input box title must not be empty"))
+		}
+		if HasNulByte(self.title) || HasNulByte(self.message) || HasNulByte(self.defaultInput) {
+			return .Err(DialogError.InvalidArgument("input box text must not contain NUL bytes"))
+		}
+		.Ok(.())
+	}
+}

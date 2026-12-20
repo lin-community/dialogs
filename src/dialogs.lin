@@ -1,0 +1,277 @@
+//! High-level native file dialogs, folder chooser, message boxes, input boxes, and desktop notifications.
+
+import std.ffi
+
+struct CPatternArray {
+	ptr: ?*ffi.CVoid
+	count: I32
+	cStrings: List[*ffi.CVoid]
+}
+
+fun AllocCPatterns(patterns: List[String]) -> CPatternArray {
+	let n = patterns.Len()
+	if n == 0 { return CPatternArray{ ptr: .None; count: 0; cStrings: [] } }
+	let raw = unsafe ffi.AllocBytes(n * SizeOf[USize]())
+	let slots = raw as *USize
+	let cStrings: List[*ffi.CVoid] = []
+	var i: I64 = 0
+	for i < n {
+		let cs = unsafe ffi.ToCString(patterns[i])
+		cStrings.Push(cs as *ffi.CVoid)
+		unsafe {
+			slots[i] = cs as USize
+		}
+		i += 1
+	}
+	CPatternArray{ ptr: .Some(raw); count: n as I32; cStrings: cStrings }
+}
+
+fun FreeCPatterns(arr: CPatternArray) {
+	var i: I64 = 0
+	for i < arr.cStrings.Len() {
+		unsafe ffi.Free(arr.cStrings[i])
+		i += 1
+	}
+	if let .Some(p) = arr.ptr {
+		unsafe ffi.Free(p)
+	}
+}
+
+/// Opens a native single-file chooser dialog.
+///
+/// Returns `.Ok(.Some(path))` when a file is selected, `.Ok(.None)` if the user cancelled,
+/// or `.Err(.LibraryNotFound)` if `libtinyfiledialogs` is unavailable on the host.
+pub fun OpenFile(opts: OpenFileOptions) -> ?String ! DialogError {
+	try opts.Validate()
+	let api = try LoadTinyfdApi("")
+
+	let title = SanitizeDialogText(opts.title)
+	let defPath = NormalizePath(opts.defaultPath, HostOsName())
+	let patterns = FormatFilterPatterns(opts.filters)
+	let desc = SanitizeDialogText(FormatFilterDescription(opts.filters, opts.filterDescription))
+
+	let cTitle = unsafe ffi.ToCString(title)
+	defer {
+		unsafe ffi.Free(cTitle as *ffi.CVoid)
+	}
+	let cDef = unsafe ffi.ToCString(defPath)
+	defer {
+		unsafe ffi.Free(cDef as *ffi.CVoid)
+	}
+
+	let cPats = AllocCPatterns(patterns)
+	defer {
+		FreeCPatterns(cPats)
+	}
+
+	let cDescOpt: ?*U8 = if desc.Len() > 0 { .Some(unsafe ffi.ToCString(desc)) } else { .None }
+	defer {
+		if let .Some(p) = cDescOpt {
+			unsafe ffi.Free(p as *ffi.CVoid)
+		}
+	}
+
+	let openFn = api.openFileDialog
+	let resPtr = unsafe openFn.Call(cTitle, cDef, cPats.count, cPats.ptr, cDescOpt, 0)
+	match resPtr {
+		.Some(p) => .Ok(.Some(unsafe ffi.StringFromC(p)))
+		.None => .Ok(.None)
+	}
+}
+
+/// Opens a native multi-file chooser dialog.
+///
+/// Returns an empty list when the user cancels, or a list of selected paths.
+pub fun OpenFiles(opts: OpenFileOptions) -> List[String] ! DialogError {
+	try opts.Validate()
+	let api = try LoadTinyfdApi("")
+
+	let title = SanitizeDialogText(opts.title)
+	let defPath = NormalizePath(opts.defaultPath, HostOsName())
+	let patterns = FormatFilterPatterns(opts.filters)
+	let desc = SanitizeDialogText(FormatFilterDescription(opts.filters, opts.filterDescription))
+
+	let cTitle = unsafe ffi.ToCString(title)
+	defer {
+		unsafe ffi.Free(cTitle as *ffi.CVoid)
+	}
+	let cDef = unsafe ffi.ToCString(defPath)
+	defer {
+		unsafe ffi.Free(cDef as *ffi.CVoid)
+	}
+
+	let cPats = AllocCPatterns(patterns)
+	defer {
+		FreeCPatterns(cPats)
+	}
+
+	let cDescOpt: ?*U8 = if desc.Len() > 0 { .Some(unsafe ffi.ToCString(desc)) } else { .None }
+	defer {
+		if let .Some(p) = cDescOpt {
+			unsafe ffi.Free(p as *ffi.CVoid)
+		}
+	}
+
+	let openFn = api.openFileDialog
+	let resPtr = unsafe openFn.Call(cTitle, cDef, cPats.count, cPats.ptr, cDescOpt, 1)
+	match resPtr {
+		.Some(p) => .Ok(SplitMultiPaths(unsafe ffi.StringFromC(p)))
+		.None => .Ok([])
+	}
+}
+
+/// Opens a native save-file destination dialog.
+///
+/// Returns `.Ok(.Some(path))` when confirmed, or `.Ok(.None)` if cancelled.
+pub fun SaveFile(opts: SaveFileOptions) -> ?String ! DialogError {
+	try opts.Validate()
+	let api = try LoadTinyfdApi("")
+
+	let title = SanitizeDialogText(opts.title)
+	let defPath = opts.ResolvedDefaultPath(HostOsName())
+	let patterns = FormatFilterPatterns(opts.filters)
+	let desc = SanitizeDialogText(FormatFilterDescription(opts.filters, opts.filterDescription))
+
+	let cTitle = unsafe ffi.ToCString(title)
+	defer {
+		unsafe ffi.Free(cTitle as *ffi.CVoid)
+	}
+	let cDef = unsafe ffi.ToCString(defPath)
+	defer {
+		unsafe ffi.Free(cDef as *ffi.CVoid)
+	}
+
+	let cPats = AllocCPatterns(patterns)
+	defer {
+		FreeCPatterns(cPats)
+	}
+
+	let cDescOpt: ?*U8 = if desc.Len() > 0 { .Some(unsafe ffi.ToCString(desc)) } else { .None }
+	defer {
+		if let .Some(p) = cDescOpt {
+			unsafe ffi.Free(p as *ffi.CVoid)
+		}
+	}
+
+	let saveFn = api.saveFileDialog
+	let resPtr = unsafe saveFn.Call(cTitle, cDef, cPats.count, cPats.ptr, cDescOpt)
+	match resPtr {
+		.Some(p) => .Ok(.Some(unsafe ffi.StringFromC(p)))
+		.None => .Ok(.None)
+	}
+}
+
+/// Opens a native directory picker dialog.
+///
+/// Returns `.Ok(.Some(dirPath))` when selected, or `.Ok(.None)` if cancelled.
+pub fun SelectFolder(opts: FolderOptions) -> ?String ! DialogError {
+	try opts.Validate()
+	let api = try LoadTinyfdApi("")
+
+	let title = SanitizeDialogText(opts.title)
+	let defPath = NormalizePath(opts.defaultPath, HostOsName())
+
+	let cTitle = unsafe ffi.ToCString(title)
+	defer {
+		unsafe ffi.Free(cTitle as *ffi.CVoid)
+	}
+	let cDef = unsafe ffi.ToCString(defPath)
+	defer {
+		unsafe ffi.Free(cDef as *ffi.CVoid)
+	}
+
+	let folderFn = api.selectFolderDialog
+	let resPtr = unsafe folderFn.Call(cTitle, cDef)
+	match resPtr {
+		.Some(p) => .Ok(.Some(unsafe ffi.StringFromC(p)))
+		.None => .Ok(.None)
+	}
+}
+
+/// Displays a native modal message box and returns the clicked `DialogButton`.
+pub fun MessageBox(opts: MessageBoxOptions) -> DialogButton ! DialogError {
+	try opts.Validate()
+	let api = try LoadTinyfdApi("")
+
+	let cTitle = unsafe ffi.ToCString(SanitizeDialogText(opts.title))
+	defer {
+		unsafe ffi.Free(cTitle as *ffi.CVoid)
+	}
+	let cMsg = unsafe ffi.ToCString(SanitizeDialogText(opts.message))
+	defer {
+		unsafe ffi.Free(cMsg as *ffi.CVoid)
+	}
+	let cType = unsafe ffi.ToCString(opts.buttons.ToTinyfdType())
+	defer {
+		unsafe ffi.Free(cType as *ffi.CVoid)
+	}
+	let cIcon = unsafe ffi.ToCString(opts.kind.ToTinyfdIcon())
+	defer {
+		unsafe ffi.Free(cIcon as *ffi.CVoid)
+	}
+
+	let msgFn = api.messageBox
+	let rc = unsafe msgFn.Call(cTitle, cMsg, cType, cIcon, opts.defaultButton)
+	.Ok(DialogButton.FromTinyfdCode(opts.buttons, rc))
+}
+
+/// Posts a native desktop notification banner/toast.
+pub fun Notify(opts: NotifyOptions) -> Unit ! DialogError {
+	try opts.Validate()
+	let api = try LoadTinyfdApi("")
+	let notifyFn = match api.notifyPopup {
+		.Some(f) => f
+		.None => return .Err(DialogError.SymbolNotFound("loaded tinyfiledialogs library does not export tinyfd_notifyPopup"))
+	}
+
+	let cTitle = unsafe ffi.ToCString(SanitizeDialogText(opts.title))
+	defer {
+		unsafe ffi.Free(cTitle as *ffi.CVoid)
+	}
+	let cMsg = unsafe ffi.ToCString(SanitizeDialogText(opts.message))
+	defer {
+		unsafe ffi.Free(cMsg as *ffi.CVoid)
+	}
+	let cIcon = unsafe ffi.ToCString(opts.kind.ToNotifyIcon())
+	defer {
+		unsafe ffi.Free(cIcon as *ffi.CVoid)
+	}
+
+	_ = unsafe notifyFn.Call(cTitle, cMsg, cIcon)
+	.Ok(.())
+}
+
+/// Opens a native single-line input or masked password dialog.
+///
+/// Returns `.Ok(.Some(text))` on submit, or `.Ok(.None)` if cancelled.
+pub fun InputBox(opts: InputBoxOptions) -> ?String ! DialogError {
+	try opts.Validate()
+	let api = try LoadTinyfdApi("")
+	let inputFn = match api.inputBox {
+		.Some(f) => f
+		.None => return .Err(DialogError.SymbolNotFound("loaded tinyfiledialogs library does not export tinyfd_inputBox"))
+	}
+
+	let cTitle = unsafe ffi.ToCString(SanitizeDialogText(opts.title))
+	defer {
+		unsafe ffi.Free(cTitle as *ffi.CVoid)
+	}
+	let cMsg = unsafe ffi.ToCString(SanitizeDialogText(opts.message))
+	defer {
+		unsafe ffi.Free(cMsg as *ffi.CVoid)
+	}
+
+	// In tinyfiledialogs, NULL defaultInput triggers masked password input.
+	let cDefOpt: ?*U8 = if opts.password { .None } else { .Some(unsafe ffi.ToCString(SanitizeDialogText(opts.defaultInput))) }
+	defer {
+		if let .Some(p) = cDefOpt {
+			unsafe ffi.Free(p as *ffi.CVoid)
+		}
+	}
+
+	let resPtr = unsafe inputFn.Call(cTitle, cMsg, cDefOpt)
+	match resPtr {
+		.Some(p) => .Ok(.Some(unsafe ffi.StringFromC(p)))
+		.None => .Ok(.None)
+	}
+}

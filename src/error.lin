@@ -1,0 +1,88 @@
+//! Structured error types for native dialogs, notifications, and system tray operations.
+
+/// Classification of dialog and system tray failures.
+pub enum DialogErrorKind {
+	/// Required optional native shared library could not be located or opened.
+	LibraryNotFound
+	/// Loaded shared library is missing a required C ABI symbol.
+	SymbolNotFound
+	/// Caller supplied invalid dialog options or empty required text.
+	InvalidArgument
+	/// Caller supplied an invalid file filter specification.
+	InvalidFilter
+	/// Caller supplied an invalid system tray configuration or menu tree.
+	InvalidMenu
+	/// Native backend call failed at runtime.
+	BackendFailed
+	/// Operation is unsupported on the current target platform.
+	UnsupportedPlatform
+	/// Attempted a native tray operation before calling `TrayIcon.InitNative()`.
+	TrayNotInitialized
+}
+
+def DialogErrorKind: ToString {
+	pub fun ToString(self) -> String {
+		match self {
+			.LibraryNotFound => "library not found"
+			.SymbolNotFound => "symbol not found"
+			.InvalidArgument => "invalid argument"
+			.InvalidFilter => "invalid filter"
+			.InvalidMenu => "invalid menu"
+			.BackendFailed => "backend failed"
+			.UnsupportedPlatform => "unsupported platform"
+			.TrayNotInitialized => "tray not initialized"
+		}
+	}
+}
+
+/// Structured error returned by `dialogs` functions and methods.
+pub struct DialogError {
+	pub kind: DialogErrorKind
+	pub message: String
+}
+
+def DialogError {
+	/// Creates a new `DialogError` with `kind` and `message`.
+	pub fun New(kind: DialogErrorKind, message: String) -> DialogError {
+		DialogError{ kind: kind; message: message }
+	}
+
+	pub fun LibraryNotFound(message: String) -> DialogError {
+		DialogError{ kind: .LibraryNotFound; message: message }
+	}
+
+	pub fun SymbolNotFound(message: String) -> DialogError {
+		DialogError{ kind: .SymbolNotFound; message: message }
+	}
+
+	pub fun InvalidArgument(message: String) -> DialogError {
+		DialogError{ kind: .InvalidArgument; message: message }
+	}
+
+	pub fun InvalidFilter(message: String) -> DialogError {
+		DialogError{ kind: .InvalidFilter; message: message }
+	}
+
+	pub fun InvalidMenu(message: String) -> DialogError {
+		DialogError{ kind: .InvalidMenu; message: message }
+	}
+
+	pub fun BackendFailed(message: String) -> DialogError {
+		DialogError{ kind: .BackendFailed; message: message }
+	}
+
+	pub fun UnsupportedPlatform(message: String) -> DialogError {
+		DialogError{ kind: .UnsupportedPlatform; message: message }
+	}
+
+	pub fun TrayNotInitialized(message: String) -> DialogError {
+		DialogError{ kind: .TrayNotInitialized; message: message }
+	}
+}
+
+def DialogError: ToString {
+	pub fun ToString(self) -> String {
+		if self.message.Len() == 0 { return self.kind.ToString() }
+		self.message
+	}
+}

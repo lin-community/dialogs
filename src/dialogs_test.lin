@@ -1,0 +1,398 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.ffi
+import std.testing
+
+@Test
+fun TestFileFiltersAndSerialization(t: ^testing.Test) {
+	t.Equal(NormalizeExtension(" *.PNG "), "png")
+	t.Equal(NormalizeExtension(".JPG"), "jpg")
+	t.Equal(NormalizeExtension("..tar.gz"), "tar.gz")
+	t.Equal(NormalizeExtension("*"), "*")
+	t.Assert(IsSafeExtension("png"))
+	t.Assert(IsSafeExtension("c++"))
+	t.Assert(IsSafeExtension("*"))
+	t.Assert(!IsSafeExtension(""))
+	t.Assert(!IsSafeExtension("png;rm -rf"))
+
+	let img = FileFilter.New("Images", ["*.PNG", ".jpg", "png", "jpeg"])
+	t.Equal(img.extensions.Len(), 3)
+	t.Equal(img.extensions[0], "png")
+	t.Equal(img.extensions[1], "jpg")
+	t.Equal(img.extensions[2], "jpeg")
+
+	let imgPats = img.Patterns()
+	t.Equal(imgPats.Len(), 3)
+	t.Equal(imgPats[0], "*.png")
+	t.Equal(imgPats[1], "*.jpg")
+	t.Equal(imgPats[2], "*.jpeg")
+
+	let doc = FileFilter.New("Docs", ["pdf", "md", "png"])
+	let allFilters: List[FileFilter] = [img, doc]
+
+	// Flattened patterns deduplicate "*.png"
+	let flat = FormatFilterPatterns(allFilters)
+	t.Equal(flat.Len(), 5)
+	t.Equal(flat[0], "*.png")
+	t.Equal(flat[3], "*.pdf")
+	t.Equal(flat[4], "*.md")
+
+	t.Equal(FormatFilterDescription(allFilters, ""), "Images (*.png, *.jpg, *.jpeg); Docs (*.pdf, *.md, *.png)")
+	t.Equal(FormatFilterDescription(allFilters, "Custom Files"), "Custom Files")
+	t.Equal(SerializeNfdFilters(allFilters), "png,jpg,jpeg;pdf,md,png")
+
+	// Validation errors
+	let emptyName = FileFilter.New("   ", ["txt"])
+	let r1 = emptyName.Validate()
+	match r1 {
+		.Ok(_) => t.Assert(false)
+		.Err(e) => t.Equal(e.kind.ToString(), "invalid filter")
+	}
+
+	let emptyExts = FileFilter.New("Empty", [])
+	let r2 = emptyExts.Validate()
+	match r2 {
+		.Ok(_) => t.Assert(false)
+		.Err(e) => t.Equal(e.kind.ToString(), "invalid filter")
+	}
+
+	let unsafeExt = FileFilter.New("Bad", ["txt;evil"])
+	let r3 = unsafeExt.Validate()
+	match r3 {
+		.Ok(_) => t.Assert(false)
+		.Err(e) => t.Equal(e.kind.ToString(), "invalid filter")
+	}
+}
+
+@Test
+fun TestPathNormalizationJoinAndMultiSplit(t: ^testing.Test) {
+	t.Equal(NormalizePath("/Users//demo///docs/", "macos"), "/Users/demo/docs")
+	t.Equal(NormalizePath("/", "linux"), "/")
+	t.Equal(NormalizePath("C:/Users//demo\\docs\\", "windows"), "C:\\Users\\demo\\docs")
+	t.Equal(NormalizePath("C:\\", "windows"), "C:\\")
+	t.Equal(NormalizePath("\\\\server\\share\\file.txt", "windows"), "\\\\server\\share\\file.txt")
+
+	t.Equal(JoinDefaultPath("/tmp/export/", "report.csv", "macos"), "/tmp/export/report.csv")
+	t.Equal(JoinDefaultPath("/", "out.txt", "linux"), "/out.txt")
+	t.Equal(JoinDefaultPath("C:\\Data\\", "notes.md", "windows"), "C:\\Data\\notes.md")
+	t.Equal(JoinDefaultPath("", "only.txt", "linux"), "only.txt")
+
+	let parts = SplitMultiPaths("/a/one.txt|/b/two.txt||/c/three.txt")
+	t.Equal(parts.Len(), 3)
+	t.Equal(parts[0], "/a/one.txt")
+	t.Equal(parts[1], "/b/two.txt")
+	t.Equal(parts[2], "/c/three.txt")
+	t.Equal(SplitMultiPaths("").Len(), 0)
+}
+
+@Test
+fun TestCStringEscapingAndSanitization(t: ^testing.Test) {
+	t.Equal(EscapeCString("hello \"world\"\nline2\t\\end"), "hello \\\"world\\\"\\nline2\\t\\\\end")
+	t.Equal(SanitizeDialogText("Say \"hi\" and `run`"), "Say 'hi' and 'run'")
+
+	let sb = StringBuilder.New()
+	sb.Append("abc")
+	sb.AppendByte(0 as U8)
+	sb.Append("def")
+	let withNul = sb.Build()
+	t.Assert(HasNulByte(withNul))
+	t.Equal(EscapeCString(withNul), "abcdef")
+	t.Equal(SanitizeDialogText(withNul), "abcdef")
+}
+
+@Test
+fun TestMessageBoxEnumsAndOptionsValidation(t: ^testing.Test) {
+	t.Equal(MessageBoxKind.Info.ToTinyfdIcon(), "info")
+	t.Equal(MessageBoxKind.Warning.ToTinyfdIcon(), "warning")
+	t.Equal(MessageBoxKind.Error.ToTinyfdIcon(), "error")
+	t.Equal(MessageBoxKind.Question.ToTinyfdIcon(), "question")
+	t.Equal(MessageBoxKind.Question.ToNotifyIcon(), "info")
+
+	t.Equal(MessageButtons.Ok.ToTinyfdType(), "ok")
+	t.Equal(MessageButtons.OkCancel.ToTinyfdType(), "okcancel")
+	t.Equal(MessageButtons.YesNo.ToTinyfdType(), "yesno")
+	t.Equal(MessageButtons.YesNoCancel.ToTinyfdType(), "yesnocancel")
+
+	t.Equal(DialogButton.FromTinyfdCode(.Ok, 1).ToString(), "ok")
+	t.Equal(DialogButton.FromTinyfdCode(.OkCancel, 1).ToString(), "ok")
+	t.Equal(DialogButton.FromTinyfdCode(.OkCancel, 0).ToString(), "cancel")
+	t.Equal(DialogButton.FromTinyfdCode(.YesNo, 1).ToString(), "yes")
+	t.Equal(DialogButton.FromTinyfdCode(.YesNo, 0).ToString(), "no")
+	t.Equal(DialogButton.FromTinyfdCode(.YesNoCancel, 1).ToString(), "yes")
+	t.Equal(DialogButton.FromTinyfdCode(.YesNoCancel, 2).ToString(), "no")
+	t.Equal(DialogButton.FromTinyfdCode(.YesNoCancel, 0).ToString(), "cancel")
+
+	// Valid options pass validation
+	let saveOpts = SaveFileOptions.New().WithTitle("Export").WithDefaultPath("/tmp").WithDefaultFileName("out.json").AddFilter(FileFilter.New("JSON", ["json"]))
+	match saveOpts.Validate() {
+		.Ok(_) => t.Assert(true)
+		.Err(_) => t.Assert(false)
+	}
+	t.Equal(saveOpts.ResolvedDefaultPath("linux"), "/tmp/out.json")
+
+	// SaveFileOptions rejects path separator in defaultFileName before touching FFI
+	let badSave = SaveFileOptions.New().WithDefaultFileName("dir/file.txt")
+	let saveRes = SaveFile(badSave)
+	match saveRes {
+		.Ok(_) => t.Assert(false)
+		.Err(e) => t.Equal(e.kind.ToString(), "invalid argument")
+	}
+
+	// MessageBox rejects empty title/message and invalid defaultButton before touching FFI
+	let badMsg = MessageBoxOptions.New("", "Body")
+	let msgRes = MessageBox(badMsg)
+	match msgRes {
+		.Ok(_) => t.Assert(false)
+		.Err(e) => t.Equal(e.kind.ToString(), "invalid argument")
+	}
+
+	let badBtn = MessageBoxOptions.New("Title", "Body").WithDefaultButton(9)
+	let btnRes = MessageBox(badBtn)
+	match btnRes {
+		.Ok(_) => t.Assert(false)
+		.Err(e) => t.Equal(e.kind.ToString(), "invalid argument")
+	}
+
+	// Notify rejects empty message
+	let badNotify = NotifyOptions.New("Alert", "   ")
+	let notifyRes = Notify(badNotify)
+	match notifyRes {
+		.Ok(_) => t.Assert(false)
+		.Err(e) => t.Equal(e.kind.ToString(), "invalid argument")
+	}
+
+	// OpenFile rejects invalid filter before touching FFI
+	let badOpen = OpenFileOptions.New().AddFilter(FileFilter.New("", ["png"]))
+	let openRes = OpenFile(badOpen)
+	match openRes {
+		.Ok(_) => t.Assert(false)
+		.Err(e) => t.Equal(e.kind.ToString(), "invalid filter")
+	}
+}
+
+@Test
+fun TestTrayMenuTreeValidationAndState(t: ^testing.Test) {
+	let subItems: List[TrayMenuItem] = [TrayMenuItem.Checkbox("autostart", "Start on login", true), TrayMenuItem.Item("logs", "Open Logs").WithDisabled(true)]
+	let cfg = TrayConfig.New("/opt/app/icon.png").WithTooltip("Lin Companion").WithTitle("Lin").AddItem(TrayMenuItem.Item("open", "Open Window")).AddItem(TrayMenuItem.Submenu("prefs", "Preferences", subItems)).AddItem(TrayMenuItem.Separator()).AddItem(TrayMenuItem.Item("quit", "Quit"))
+
+	match cfg.Validate() {
+		.Ok(_) => t.Assert(true)
+		.Err(_) => t.Assert(false)
+	}
+
+	let ids = cfg.FlattenItemIds()
+	t.Equal(ids.Len(), 5)
+	t.Equal(ids[0], "open")
+	t.Equal(ids[1], "prefs")
+	t.Equal(ids[2], "autostart")
+	t.Equal(ids[3], "logs")
+	t.Equal(ids[4], "quit")
+
+	match cfg.FindItem("autostart") {
+		.Some(item) => {
+			t.Equal(item.label, "Start on login")
+			t.Assert(item.checked)
+		}
+		.None => t.Assert(false)
+	}
+
+	// Construct TrayIcon headlessly and mutate model state
+	var tray = match TrayIcon.Create(cfg) {
+		.Ok(icon) => icon
+		.Err(_) => {
+			t.Assert(false)
+			return
+		}
+	}
+	t.Assert(!tray.IsNativeActive())
+	t.Assert(tray.SetChecked("autostart", false))
+	t.Assert(tray.SetDisabled("logs", false))
+	t.Assert(!tray.SetChecked("missing", true))
+	match tray.SetTooltip("Updated Tooltip") {
+		.Ok(_) => t.Assert(true)
+		.Err(_) => t.Assert(false)
+	}
+	t.Equal(tray.Config().tooltip, "Updated Tooltip")
+
+	match tray.Config().FindItem("autostart") {
+		.Some(item) => t.Assert(!item.checked)
+		.None => t.Assert(false)
+	}
+	match tray.Config().FindItem("logs") {
+		.Some(item) => t.Assert(!item.disabled)
+		.None => t.Assert(false)
+	}
+
+	// Loop / Update before InitNative return TrayNotInitialized cleanly
+	let loopRes = tray.Loop(false)
+	match loopRes {
+		.Ok(_) => t.Assert(false)
+		.Err(e) => t.Equal(e.kind.ToString(), "tray not initialized")
+	}
+	let updRes = tray.Update()
+	match updRes {
+		.Ok(_) => t.Assert(false)
+		.Err(e) => t.Equal(e.kind.ToString(), "tray not initialized")
+	}
+
+	// Duplicate ID across submenu is rejected
+	let dupCfg = TrayConfig.New("icon.png").AddItem(TrayMenuItem.Item("dup", "Top")).AddItem(TrayMenuItem.Submenu("sub", "Sub", [TrayMenuItem.Item("dup", "Nested")]))
+	let dupRes = TrayIcon.Create(dupCfg)
+	match dupRes {
+		.Ok(_) => t.Assert(false)
+		.Err(e) => {
+			t.Equal(e.kind.ToString(), "invalid menu")
+			t.Assert(e.message.Contains("duplicate"))
+		}
+	}
+
+	// Empty icon path is rejected
+	let noIcon = TrayConfig.New("  ")
+	let noIconRes = noIcon.Validate()
+	match noIconRes {
+		.Ok(_) => t.Assert(false)
+		.Err(e) => t.Equal(e.kind.ToString(), "invalid menu")
+	}
+
+	// Reserved '-' label on non-separator item is rejected
+	let badSep = TrayConfig.New("icon.png").AddItem(TrayMenuItem.Item("dash", "-"))
+	let badSepRes = badSep.Validate()
+	match badSepRes {
+		.Ok(_) => t.Assert(false)
+		.Err(e) => t.Equal(e.kind.ToString(), "invalid menu")
+	}
+}
+
+@Test
+fun TestCAbiMarshalingAndBufferCleanup(t: ^testing.Test) {
+	// Verify @ReprC C ABI struct sizes are positive and pointer-aligned
+	t.Assert(SizeOf[CTray]() >= 2 * SizeOf[USize]())
+	t.Assert(SizeOf[CTrayMenu]() >= 4 * SizeOf[USize]())
+
+	// Exercise C pattern array allocation, reading back C strings, and freeing cleanly
+	let pats: List[String] = ["*.png", "*.jpg"]
+	let cPats = AllocCPatterns(pats)
+	t.Equal(cPats.count, 2)
+	match cPats.ptr {
+		.Some(raw) => {
+			let slots = raw as *USize
+			unsafe {
+				let s0 = ffi.StringFromC(slots[0] as *U8)
+				let s1 = ffi.StringFromC(slots[1] as *U8)
+				t.Equal(s0, "*.png")
+				t.Equal(s1, "*.jpg")
+			}
+		}
+		.None => t.Assert(false)
+	}
+	FreeCPatterns(cPats)
+
+	// Exercise native CTray + nested CTrayMenu marshaling & cleanup headlessly
+	let cfg = TrayConfig.New("/app/icon.png").AddItem(TrayMenuItem.Item("show", "Show")).AddItem(TrayMenuItem.Submenu("more", "More", [TrayMenuItem.Checkbox("flag", "Enabled", true)])).AddItem(TrayMenuItem.Separator())
+	let buf = BuildNativeTrayBuffer(cfg)
+	unsafe {
+		let trayVal = buf.cTray[0]
+		match trayVal.icon {
+			.Some(p) => t.Equal(ffi.StringFromC(p), NormalizePath("/app/icon.png", HostOsName()))
+			.None => t.Assert(false)
+		}
+		match trayVal.menu {
+			.Some(menuPtr) => {
+				match menuPtr[0].text {
+					.Some(p0) => t.Equal(ffi.StringFromC(p0), "Show")
+					.None => t.Assert(false)
+				}
+				match menuPtr[1].submenu {
+					.Some(subPtr) => {
+						match subPtr[0].text {
+							.Some(ps) => t.Equal(ffi.StringFromC(ps), "Enabled")
+							.None => t.Assert(false)
+						}
+						t.Equal(subPtr[0].checked as I64, 1)
+					}
+					.None => t.Assert(false)
+				}
+				match menuPtr[2].text {
+					.Some(p2) => t.Equal(ffi.StringFromC(p2), "-")
+					.None => t.Assert(false)
+				}
+				// Null sentinel entry terminates the menu array
+				match menuPtr[3].text {
+					.Some(_) => t.Assert(false)
+					.None => t.Assert(true)
+				}
+			}
+			.None => t.Assert(false)
+		}
+	}
+	FreeNativeTrayBuffer(buf)
+}
+
+@Test
+fun TestDynamicLibraryResolutionAndGracefulErrors(t: ^testing.Test) {
+	let macDialog = ResolveDialogLibraryCandidates("/custom/tinyfd.dylib", "/env/tinyfd.dylib", "macos")
+	t.Equal(macDialog[0], "/custom/tinyfd.dylib")
+	t.Equal(macDialog[1], "/env/tinyfd.dylib")
+	t.Equal(macDialog[2], "libtinyfiledialogs.dylib")
+
+	let winDialog = ResolveDialogLibraryCandidates("", "", "windows")
+	t.Equal(winDialog[0], "tinyfiledialogs.dll")
+
+	let linuxTray = ResolveTrayLibraryCandidates("", "/opt/libtray.so", "linux")
+	t.Equal(linuxTray[0], "/opt/libtray.so")
+	t.Equal(linuxTray[1], "libtray.so")
+
+	t.Equal(SelectBackendName("macos", true, false), "cocoa (dialogs=tinyfiledialogs, tray=none)")
+	t.Equal(SelectBackendName("windows", false, true), "win32 (dialogs=none, tray=libtray)")
+	t.Equal(SelectBackendName("linux", false, false), "gtk/zenity (dialogs=none, tray=none)")
+
+	// Loading missing shared libraries returns explicit .LibraryNotFound without crashing
+	let missingDialog = LoadDialogLibraryFrom("/nonexistent/lin-dialogs/libtinyfiledialogs_missing.so")
+	match missingDialog {
+		.Ok(_) => t.Assert(false)
+		.Err(e) => {
+			t.Equal(e.kind.ToString(), "library not found")
+			t.Assert(e.message.Contains("LIN_DIALOGS_LIB"))
+		}
+	}
+
+	let missingTray = LoadTrayLibraryFrom("/nonexistent/lin-dialogs/libtray_missing.so")
+	match missingTray {
+		.Ok(_) => t.Assert(false)
+		.Err(e) => {
+			t.Equal(e.kind.ToString(), "library not found")
+			t.Assert(e.message.Contains("LIN_TRAY_LIB"))
+		}
+	}
+
+	// Empty library path returns .InvalidArgument
+	let emptyDialogPath = LoadDialogLibraryFrom("   ")
+	match emptyDialogPath {
+		.Ok(_) => t.Assert(false)
+		.Err(e) => t.Equal(e.kind.ToString(), "invalid argument")
+	}
+
+	// When optional native libraries are not installed on headless CI, high-level calls return .LibraryNotFound cleanly
+	if !IsDialogLibraryAvailable() {
+		let res = OpenFile(OpenFileOptions.New().WithTitle("Headless Check"))
+		match res {
+			.Ok(_) => t.Assert(false)
+			.Err(e) => t.Equal(e.kind.ToString(), "library not found")
+		}
+	}
+	if !IsTrayLibraryAvailable() {
+		var icon = match TrayIcon.Create(TrayConfig.New("icon.png")) {
+			.Ok(ic) => ic
+			.Err(_) => {
+				t.Assert(false)
+				return
+			}
+		}
+		let initRes = icon.InitNative()
+		match initRes {
+			.Ok(_) => t.Assert(false)
+			.Err(e) => t.Equal(e.kind.ToString(), "library not found")
+		}
+		icon.Exit()
+	}
+}
