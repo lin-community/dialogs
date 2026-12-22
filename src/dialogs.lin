@@ -1,6 +1,15 @@
 //! High-level native file dialogs, folder chooser, message boxes, input boxes, and desktop notifications.
 
-import std.ffi
+import core.ffi
+import std.alloc
+import std.ffi as sffi
+
+fun ToCStringOrErr(s: String) -> *U8 ! DialogError {
+	match sffi.ToCString(s) {
+		.Some(p) => .Ok(p)
+		.None => .Err(DialogError.New(.InvalidArgument, "string contains interior NUL byte"))
+	}
+}
 
 struct CPatternArray {
 	ptr: ?*ffi.CVoid
@@ -11,12 +20,15 @@ struct CPatternArray {
 fun AllocCPatterns(patterns: List[String]) -> CPatternArray {
 	let n = patterns.Len()
 	if n == 0 { return CPatternArray{ ptr: .None; count: 0; cStrings: [] } }
-	let raw = unsafe ffi.AllocBytes(n * SizeOf[USize]())
+	let raw = (unsafe alloc.Alloc[U8](n * SizeOf[USize]())) as *ffi.CVoid
 	let slots = raw as *USize
 	let cStrings: List[*ffi.CVoid] = []
 	var i: I64 = 0
 	for i < n {
-		let cs = unsafe ffi.ToCString(patterns[i])
+		let cs = match sffi.ToCString(patterns[i]) {
+			.Some(p) => p
+			.None => panic "pattern contains interior NUL byte"
+		}
 		cStrings.Push(cs as *ffi.CVoid)
 		unsafe {
 			slots[i] = cs as USize
@@ -29,11 +41,11 @@ fun AllocCPatterns(patterns: List[String]) -> CPatternArray {
 fun FreeCPatterns(arr: CPatternArray) {
 	var i: I64 = 0
 	for i < arr.cStrings.Len() {
-		unsafe ffi.Free(arr.cStrings[i])
+		unsafe alloc.Free(arr.cStrings[i])
 		i += 1
 	}
 	if let .Some(p) = arr.ptr {
-		unsafe ffi.Free(p)
+		unsafe alloc.Free(p)
 	}
 }
 
@@ -50,13 +62,13 @@ pub fun OpenFile(opts: OpenFileOptions) -> ?String ! DialogError {
 	let patterns = FormatFilterPatterns(opts.filters)
 	let desc = SanitizeDialogText(FormatFilterDescription(opts.filters, opts.filterDescription))
 
-	let cTitle = unsafe ffi.ToCString(title)
+	let cTitle = try ToCStringOrErr(title)
 	defer {
-		unsafe ffi.Free(cTitle as *ffi.CVoid)
+		unsafe alloc.Free(cTitle as *ffi.CVoid)
 	}
-	let cDef = unsafe ffi.ToCString(defPath)
+	let cDef = try ToCStringOrErr(defPath)
 	defer {
-		unsafe ffi.Free(cDef as *ffi.CVoid)
+		unsafe alloc.Free(cDef as *ffi.CVoid)
 	}
 
 	let cPats = AllocCPatterns(patterns)
@@ -64,17 +76,17 @@ pub fun OpenFile(opts: OpenFileOptions) -> ?String ! DialogError {
 		FreeCPatterns(cPats)
 	}
 
-	let cDescOpt: ?*U8 = if desc.Len() > 0 { .Some(unsafe ffi.ToCString(desc)) } else { .None }
+	let cDescOpt: ?*U8 = if desc.Len() > 0 { sffi.ToCString(desc) } else { .None }
 	defer {
 		if let .Some(p) = cDescOpt {
-			unsafe ffi.Free(p as *ffi.CVoid)
+			unsafe alloc.Free(p as *ffi.CVoid)
 		}
 	}
 
 	let openFn = api.openFileDialog
 	let resPtr = unsafe openFn.Call(cTitle, cDef, cPats.count, cPats.ptr, cDescOpt, 0)
 	match resPtr {
-		.Some(p) => .Ok(.Some(unsafe ffi.StringFromC(p)))
+		.Some(p) => .Ok(.Some(unsafe sffi.StringFromC(p)))
 		.None => .Ok(.None)
 	}
 }
@@ -91,13 +103,13 @@ pub fun OpenFiles(opts: OpenFileOptions) -> List[String] ! DialogError {
 	let patterns = FormatFilterPatterns(opts.filters)
 	let desc = SanitizeDialogText(FormatFilterDescription(opts.filters, opts.filterDescription))
 
-	let cTitle = unsafe ffi.ToCString(title)
+	let cTitle = try ToCStringOrErr(title)
 	defer {
-		unsafe ffi.Free(cTitle as *ffi.CVoid)
+		unsafe alloc.Free(cTitle as *ffi.CVoid)
 	}
-	let cDef = unsafe ffi.ToCString(defPath)
+	let cDef = try ToCStringOrErr(defPath)
 	defer {
-		unsafe ffi.Free(cDef as *ffi.CVoid)
+		unsafe alloc.Free(cDef as *ffi.CVoid)
 	}
 
 	let cPats = AllocCPatterns(patterns)
@@ -105,17 +117,17 @@ pub fun OpenFiles(opts: OpenFileOptions) -> List[String] ! DialogError {
 		FreeCPatterns(cPats)
 	}
 
-	let cDescOpt: ?*U8 = if desc.Len() > 0 { .Some(unsafe ffi.ToCString(desc)) } else { .None }
+	let cDescOpt: ?*U8 = if desc.Len() > 0 { sffi.ToCString(desc) } else { .None }
 	defer {
 		if let .Some(p) = cDescOpt {
-			unsafe ffi.Free(p as *ffi.CVoid)
+			unsafe alloc.Free(p as *ffi.CVoid)
 		}
 	}
 
 	let openFn = api.openFileDialog
 	let resPtr = unsafe openFn.Call(cTitle, cDef, cPats.count, cPats.ptr, cDescOpt, 1)
 	match resPtr {
-		.Some(p) => .Ok(SplitMultiPaths(unsafe ffi.StringFromC(p)))
+		.Some(p) => .Ok(SplitMultiPaths(unsafe sffi.StringFromC(p)))
 		.None => .Ok([])
 	}
 }
@@ -132,13 +144,13 @@ pub fun SaveFile(opts: SaveFileOptions) -> ?String ! DialogError {
 	let patterns = FormatFilterPatterns(opts.filters)
 	let desc = SanitizeDialogText(FormatFilterDescription(opts.filters, opts.filterDescription))
 
-	let cTitle = unsafe ffi.ToCString(title)
+	let cTitle = try ToCStringOrErr(title)
 	defer {
-		unsafe ffi.Free(cTitle as *ffi.CVoid)
+		unsafe alloc.Free(cTitle as *ffi.CVoid)
 	}
-	let cDef = unsafe ffi.ToCString(defPath)
+	let cDef = try ToCStringOrErr(defPath)
 	defer {
-		unsafe ffi.Free(cDef as *ffi.CVoid)
+		unsafe alloc.Free(cDef as *ffi.CVoid)
 	}
 
 	let cPats = AllocCPatterns(patterns)
@@ -146,17 +158,17 @@ pub fun SaveFile(opts: SaveFileOptions) -> ?String ! DialogError {
 		FreeCPatterns(cPats)
 	}
 
-	let cDescOpt: ?*U8 = if desc.Len() > 0 { .Some(unsafe ffi.ToCString(desc)) } else { .None }
+	let cDescOpt: ?*U8 = if desc.Len() > 0 { sffi.ToCString(desc) } else { .None }
 	defer {
 		if let .Some(p) = cDescOpt {
-			unsafe ffi.Free(p as *ffi.CVoid)
+			unsafe alloc.Free(p as *ffi.CVoid)
 		}
 	}
 
 	let saveFn = api.saveFileDialog
 	let resPtr = unsafe saveFn.Call(cTitle, cDef, cPats.count, cPats.ptr, cDescOpt)
 	match resPtr {
-		.Some(p) => .Ok(.Some(unsafe ffi.StringFromC(p)))
+		.Some(p) => .Ok(.Some(unsafe sffi.StringFromC(p)))
 		.None => .Ok(.None)
 	}
 }
@@ -171,19 +183,19 @@ pub fun SelectFolder(opts: FolderOptions) -> ?String ! DialogError {
 	let title = SanitizeDialogText(opts.title)
 	let defPath = NormalizePath(opts.defaultPath, HostOsName())
 
-	let cTitle = unsafe ffi.ToCString(title)
+	let cTitle = try ToCStringOrErr(title)
 	defer {
-		unsafe ffi.Free(cTitle as *ffi.CVoid)
+		unsafe alloc.Free(cTitle as *ffi.CVoid)
 	}
-	let cDef = unsafe ffi.ToCString(defPath)
+	let cDef = try ToCStringOrErr(defPath)
 	defer {
-		unsafe ffi.Free(cDef as *ffi.CVoid)
+		unsafe alloc.Free(cDef as *ffi.CVoid)
 	}
 
 	let folderFn = api.selectFolderDialog
 	let resPtr = unsafe folderFn.Call(cTitle, cDef)
 	match resPtr {
-		.Some(p) => .Ok(.Some(unsafe ffi.StringFromC(p)))
+		.Some(p) => .Ok(.Some(unsafe sffi.StringFromC(p)))
 		.None => .Ok(.None)
 	}
 }
@@ -193,21 +205,21 @@ pub fun MessageBox(opts: MessageBoxOptions) -> DialogButton ! DialogError {
 	try opts.Validate()
 	let api = try LoadTinyfdApi("")
 
-	let cTitle = unsafe ffi.ToCString(SanitizeDialogText(opts.title))
+	let cTitle = try ToCStringOrErr(SanitizeDialogText(opts.title))
 	defer {
-		unsafe ffi.Free(cTitle as *ffi.CVoid)
+		unsafe alloc.Free(cTitle as *ffi.CVoid)
 	}
-	let cMsg = unsafe ffi.ToCString(SanitizeDialogText(opts.message))
+	let cMsg = try ToCStringOrErr(SanitizeDialogText(opts.message))
 	defer {
-		unsafe ffi.Free(cMsg as *ffi.CVoid)
+		unsafe alloc.Free(cMsg as *ffi.CVoid)
 	}
-	let cType = unsafe ffi.ToCString(opts.buttons.ToTinyfdType())
+	let cType = try ToCStringOrErr(opts.buttons.ToTinyfdType())
 	defer {
-		unsafe ffi.Free(cType as *ffi.CVoid)
+		unsafe alloc.Free(cType as *ffi.CVoid)
 	}
-	let cIcon = unsafe ffi.ToCString(opts.kind.ToTinyfdIcon())
+	let cIcon = try ToCStringOrErr(opts.kind.ToTinyfdIcon())
 	defer {
-		unsafe ffi.Free(cIcon as *ffi.CVoid)
+		unsafe alloc.Free(cIcon as *ffi.CVoid)
 	}
 
 	let msgFn = api.messageBox
@@ -224,17 +236,17 @@ pub fun Notify(opts: NotifyOptions) -> Unit ! DialogError {
 		.None => return .Err(DialogError.SymbolNotFound("loaded tinyfiledialogs library does not export tinyfd_notifyPopup"))
 	}
 
-	let cTitle = unsafe ffi.ToCString(SanitizeDialogText(opts.title))
+	let cTitle = try ToCStringOrErr(SanitizeDialogText(opts.title))
 	defer {
-		unsafe ffi.Free(cTitle as *ffi.CVoid)
+		unsafe alloc.Free(cTitle as *ffi.CVoid)
 	}
-	let cMsg = unsafe ffi.ToCString(SanitizeDialogText(opts.message))
+	let cMsg = try ToCStringOrErr(SanitizeDialogText(opts.message))
 	defer {
-		unsafe ffi.Free(cMsg as *ffi.CVoid)
+		unsafe alloc.Free(cMsg as *ffi.CVoid)
 	}
-	let cIcon = unsafe ffi.ToCString(opts.kind.ToNotifyIcon())
+	let cIcon = try ToCStringOrErr(opts.kind.ToNotifyIcon())
 	defer {
-		unsafe ffi.Free(cIcon as *ffi.CVoid)
+		unsafe alloc.Free(cIcon as *ffi.CVoid)
 	}
 
 	_ = unsafe notifyFn.Call(cTitle, cMsg, cIcon)
@@ -252,26 +264,26 @@ pub fun InputBox(opts: InputBoxOptions) -> ?String ! DialogError {
 		.None => return .Err(DialogError.SymbolNotFound("loaded tinyfiledialogs library does not export tinyfd_inputBox"))
 	}
 
-	let cTitle = unsafe ffi.ToCString(SanitizeDialogText(opts.title))
+	let cTitle = try ToCStringOrErr(SanitizeDialogText(opts.title))
 	defer {
-		unsafe ffi.Free(cTitle as *ffi.CVoid)
+		unsafe alloc.Free(cTitle as *ffi.CVoid)
 	}
-	let cMsg = unsafe ffi.ToCString(SanitizeDialogText(opts.message))
+	let cMsg = try ToCStringOrErr(SanitizeDialogText(opts.message))
 	defer {
-		unsafe ffi.Free(cMsg as *ffi.CVoid)
+		unsafe alloc.Free(cMsg as *ffi.CVoid)
 	}
 
 	// In tinyfiledialogs, NULL defaultInput triggers masked password input.
-	let cDefOpt: ?*U8 = if opts.password { .None } else { .Some(unsafe ffi.ToCString(SanitizeDialogText(opts.defaultInput))) }
+	let cDefOpt: ?*U8 = if opts.password { .None } else { sffi.ToCString(SanitizeDialogText(opts.defaultInput)) }
 	defer {
 		if let .Some(p) = cDefOpt {
-			unsafe ffi.Free(p as *ffi.CVoid)
+			unsafe alloc.Free(p as *ffi.CVoid)
 		}
 	}
 
 	let resPtr = unsafe inputFn.Call(cTitle, cMsg, cDefOpt)
 	match resPtr {
-		.Some(p) => .Ok(.Some(unsafe ffi.StringFromC(p)))
+		.Some(p) => .Ok(.Some(unsafe sffi.StringFromC(p)))
 		.None => .Ok(.None)
 	}
 }
@@ -287,14 +299,14 @@ pub fun ColorChooser(opts: ColorChooserOptions) -> ?ColorRgb ! DialogError {
 		.None => return .Err(DialogError.SymbolNotFound("loaded tinyfiledialogs library does not export tinyfd_colorChooser"))
 	}
 
-	let cTitle = unsafe ffi.ToCString(SanitizeDialogText(opts.title))
+	let cTitle = try ToCStringOrErr(SanitizeDialogText(opts.title))
 	defer {
-		unsafe ffi.Free(cTitle as *ffi.CVoid)
+		unsafe alloc.Free(cTitle as *ffi.CVoid)
 	}
-	let cHexOpt: ?*U8 = if opts.defaultHex.Len() > 0 { .Some(unsafe ffi.ToCString(opts.defaultHex)) } else { .None }
+	let cHexOpt: ?*U8 = if opts.defaultHex.Len() > 0 { sffi.ToCString(opts.defaultHex) } else { .None }
 	defer {
 		if let .Some(p) = cHexOpt {
-			unsafe ffi.Free(p as *ffi.CVoid)
+			unsafe alloc.Free(p as *ffi.CVoid)
 		}
 	}
 
@@ -305,7 +317,7 @@ pub fun ColorChooser(opts: ColorChooserOptions) -> ?ColorRgb ! DialogError {
 			r: outRgb[0]
 			g: outRgb[1]
 			b: outRgb[2]
-			hex: unsafe ffi.StringFromC(p)
+			hex: unsafe sffi.StringFromC(p)
 		}))
 		.None => .Ok(.None)
 	}

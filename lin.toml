@@ -1,7 +1,7 @@
 [package]
 name = "dialogs"
-version = "0.1.1"
-lin = ">=0.18.0"
+version = "0.1.2"
+lin = ">=0.20.0"
 entry = "src"
 description = "Cross-platform native file dialogs, message boxes, desktop notifications, and system tray bindings for Lin via std.ffi dynamic loading."
 description_zh = "基于 std.ffi 动态加载的跨平台原生文件对话框、消息框、桌面通知与系统托盘绑定库。"

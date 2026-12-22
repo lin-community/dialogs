@@ -1,6 +1,8 @@
 //! System tray menu tree model, validation, and `libtray` FFI bridge.
 
-import std.ffi
+import core.ffi
+import std.alloc
+import std.ffi as sffi
 
 const MAX_TRAY_MENU_DEPTH: I64 = 8
 
@@ -298,7 +300,7 @@ struct NativeTrayBuffer {
 fun AllocCMenuArray(items: List[TrayMenuItem], allocs: List[*ffi.CVoid]) -> *CTrayMenu {
 	let count = items.Len() + 1 // null-terminated sentinel entry
 	let elemSize = SizeOf[CTrayMenu]()
-	let raw = unsafe ffi.AllocBytes(count * elemSize)
+	let raw = (unsafe alloc.Alloc[U8](count * elemSize)) as *ffi.CVoid
 	allocs.Push(raw)
 	let arr = raw as *CTrayMenu
 
@@ -306,7 +308,10 @@ fun AllocCMenuArray(items: List[TrayMenuItem], allocs: List[*ffi.CVoid]) -> *CTr
 	for i < items.Len() {
 		let it = items[i]
 		let label = if it.isSeparator { "-" } else { it.label }
-		let cText = unsafe ffi.ToCString(label)
+		let cText = match sffi.ToCString(label) {
+			.Some(p) => p
+			.None => panic "tray menu label contains interior NUL byte"
+		}
 		allocs.Push(cText as *ffi.CVoid)
 		let subPtr: ?*CTrayMenu = if it.children.Len() > 0 { .Some(AllocCMenuArray(it.children, allocs)) } else { .None }
 		unsafe {
@@ -327,11 +332,14 @@ fun AllocCMenuArray(items: List[TrayMenuItem], allocs: List[*ffi.CVoid]) -> *CTr
 
 fun BuildNativeTrayBuffer(cfg: TrayConfig) -> NativeTrayBuffer {
 	let allocs: List[*ffi.CVoid] = []
-	let rawTray = unsafe ffi.AllocBytes(SizeOf[CTray]())
+	let rawTray = (unsafe alloc.Alloc[U8](SizeOf[CTray]())) as *ffi.CVoid
 	allocs.Push(rawTray)
 	let cTray = rawTray as *CTray
 
-	let cIcon = unsafe ffi.ToCString(NormalizePath(cfg.iconPath, HostOsName()))
+	let cIcon = match sffi.ToCString(NormalizePath(cfg.iconPath, HostOsName())) {
+		.Some(p) => p
+		.None => panic "tray icon path contains interior NUL byte"
+	}
 	allocs.Push(cIcon as *ffi.CVoid)
 	let cMenu = AllocCMenuArray(cfg.menu, allocs)
 	unsafe {
@@ -343,7 +351,7 @@ fun BuildNativeTrayBuffer(cfg: TrayConfig) -> NativeTrayBuffer {
 fun FreeNativeTrayBuffer(buf: NativeTrayBuffer) {
 	var i: I64 = 0
 	for i < buf.allocs.Len() {
-		unsafe ffi.Free(buf.allocs[i])
+		unsafe alloc.Free(buf.allocs[i])
 		i += 1
 	}
 }
