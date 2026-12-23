@@ -263,14 +263,8 @@ pub fun SanitizeDialogText(s: String) -> String {
 	sb.Build()
 }
 
-/// Returns the ordered list of candidate shared library names/paths for `tinyfiledialogs`.
-///
-/// Order of precedence: `overridePath` > `envPath` (`LIN_DIALOGS_LIB`) > platform standard paths.
-pub fun ResolveDialogLibraryCandidates(overridePath: String, envPath: String, osName: String) -> List[String] {
+fun DefaultDialogLibraryNames(osName: String) -> List[String] {
 	let list: List[String] = []
-	AppendUniqueStr(list, TrimAscii(overridePath))
-	AppendUniqueStr(list, TrimAscii(envPath))
-
 	if osName == "windows" {
 		AppendUniqueStr(list, "tinyfiledialogs.dll")
 		AppendUniqueStr(list, "libtinyfiledialogs.dll")
@@ -291,14 +285,8 @@ pub fun ResolveDialogLibraryCandidates(overridePath: String, envPath: String, os
 	list
 }
 
-/// Returns the ordered list of candidate shared library names/paths for `libtray`.
-///
-/// Order of precedence: `overridePath` > `envPath` (`LIN_TRAY_LIB`) > platform standard paths.
-pub fun ResolveTrayLibraryCandidates(overridePath: String, envPath: String, osName: String) -> List[String] {
+fun DefaultTrayLibraryNames(osName: String) -> List[String] {
 	let list: List[String] = []
-	AppendUniqueStr(list, TrimAscii(overridePath))
-	AppendUniqueStr(list, TrimAscii(envPath))
-
 	if osName == "windows" {
 		AppendUniqueStr(list, "tray.dll")
 		AppendUniqueStr(list, "libtray.dll")
@@ -311,6 +299,40 @@ pub fun ResolveTrayLibraryCandidates(overridePath: String, envPath: String, osNa
 		AppendUniqueStr(list, "/usr/lib/x86_64-linux-gnu/libtray.so")
 		AppendUniqueStr(list, "/usr/lib/aarch64-linux-gnu/libtray.so")
 		AppendUniqueStr(list, "/usr/local/lib/libtray.so")
+	}
+	list
+}
+
+/// Returns the ordered list of candidate shared library names/paths for `tinyfiledialogs`.
+///
+/// Order of precedence: `overridePath` > `envPath` (`LIN_DIALOGS_LIB`) > platform standard paths.
+pub fun ResolveDialogLibraryCandidates(overridePath: String, envPath: String, osName: String) -> List[String] {
+	let list: List[String] = []
+	AppendUniqueStr(list, TrimAscii(overridePath))
+	AppendUniqueStr(list, TrimAscii(envPath))
+
+	let defaults = DefaultDialogLibraryNames(osName)
+	var i: I64 = 0
+	for i < defaults.Len() {
+		AppendUniqueStr(list, defaults[i])
+		i += 1
+	}
+	list
+}
+
+/// Returns the ordered list of candidate shared library names/paths for `libtray`.
+///
+/// Order of precedence: `overridePath` > `envPath` (`LIN_TRAY_LIB`) > platform standard paths.
+pub fun ResolveTrayLibraryCandidates(overridePath: String, envPath: String, osName: String) -> List[String] {
+	let list: List[String] = []
+	AppendUniqueStr(list, TrimAscii(overridePath))
+	AppendUniqueStr(list, TrimAscii(envPath))
+
+	let defaults = DefaultTrayLibraryNames(osName)
+	var i: I64 = 0
+	for i < defaults.Len() {
+		AppendUniqueStr(list, defaults[i])
+		i += 1
 	}
 	list
 }

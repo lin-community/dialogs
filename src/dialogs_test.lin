@@ -66,9 +66,9 @@ fun TestFileFiltersAndSerialization(t: ^testing.Test) {
 
 @Test
 fun TestPathNormalizationJoinAndMultiSplit(t: ^testing.Test) {
-	t.Equal(NormalizePath("/Users//demo///docs/", "macos"), "/Users/demo/docs")
+	t.Equal(NormalizePath("/opt//demo///docs/", "macos"), "/opt/demo/docs")
 	t.Equal(NormalizePath("/", "linux"), "/")
-	t.Equal(NormalizePath("C:/Users//demo\\docs\\", "windows"), "C:\\Users\\demo\\docs")
+	t.Equal(NormalizePath("C:/Data//demo\\docs\\", "windows"), "C:\\Data\\demo\\docs")
 	t.Equal(NormalizePath("C:\\", "windows"), "C:\\")
 	t.Equal(NormalizePath("\\\\server\\share\\file.txt", "windows"), "\\\\server\\share\\file.txt")
 
@@ -370,6 +370,44 @@ fun TestDynamicLibraryResolutionAndGracefulErrors(t: ^testing.Test) {
 	match emptyDialogPath {
 		.Ok(_) => t.Assert(false)
 		.Err(e) => t.Equal(e.kind.ToString(), "invalid argument")
+	}
+
+	let emptyTrayPath = LoadTrayLibraryFrom("   ")
+	match emptyTrayPath {
+		.Ok(_) => t.Assert(false)
+		.Err(e) => t.Equal(e.kind.ToString(), "invalid argument")
+	}
+
+	// Paths containing interior NUL bytes are rejected by dynload with .InvalidArgument
+	let nulSb = StringBuilder.New()
+	nulSb.Append("/tmp/lib")
+	nulSb.AppendByte(0 as U8)
+	nulSb.Append(".so")
+	let nulPath = nulSb.Build()
+	match LoadDialogLibraryFrom(nulPath) {
+		.Ok(_) => t.Assert(false)
+		.Err(e) => t.Equal(e.kind.ToString(), "invalid argument")
+	}
+	match LoadTrayLibraryFrom(nulPath) {
+		.Ok(_) => t.Assert(false)
+		.Err(e) => t.Equal(e.kind.ToString(), "invalid argument")
+	}
+
+	// Explicit override candidate lists contain only the exact override (no env/default fallback)
+	let explicitDialog = CandidateDialogLibraryPaths("/custom/only_tinyfd.so")
+	t.Equal(explicitDialog.Len(), 1)
+	t.Equal(explicitDialog[0], "/custom/only_tinyfd.so")
+
+	let explicitTray = CandidateTrayLibraryPaths("/custom/only_tray.so")
+	t.Equal(explicitTray.Len(), 1)
+	t.Equal(explicitTray[0], "/custom/only_tray.so")
+
+	// Failed explicit loads never leave stale paths published
+	if !IsDialogLibraryAvailable() {
+		t.Equal(LoadedDialogLibraryPath(), "")
+	}
+	if !IsTrayLibraryAvailable() {
+		t.Equal(LoadedTrayLibraryPath(), "")
 	}
 
 	// When optional native libraries are not installed on headless CI, high-level calls return .LibraryNotFound cleanly

@@ -1,13 +1,13 @@
 # dialogs
 
-Cross-platform native file dialogs, message boxes, desktop notifications, and system tray bindings for Lin via `std.ffi` dynamic shared-library loading (`dlopen` on Unix, `LoadLibraryA` on Windows).
+Cross-platform native file dialogs, message boxes, desktop notifications, and system tray bindings for Lin via [`dynload`](https://github.com/lin-community/dynload)-backed dynamic shared-library loading.
 
 ## Features
 
 - **Native File & Folder Dialogs**: `OpenFile`, `OpenFiles`, `SaveFile`, `SelectFolder` with structured `FileFilter` normalization and multi-select parsing.
 - **Message Boxes, Input Boxes & Desktop Notifications**: `MessageBox` (`Info`, `Warning`, `Error`, `Question`; `Ok`, `OkCancel`, `YesNo`, `YesNoCancel`), `InputBox`, and `Notify`.
 - **System Tray Model & FFI Bridge**: `TrayMenuItem` (items, checkboxes, submenus, separators), `TrayConfig` tree validation, and `TrayIcon` native lifecycle (`InitNative`, `Loop`, `Update`, `Exit`).
-- **Dynamic Runtime Loading (No Compile-Time Native Link Required)**: Loads optional native shared libraries lazily via `std.ffi` and returns explicit `.Err(DialogError{ kind: .LibraryNotFound, ... })` when absent—ideal for headless CI and optional desktop integrations.
+- **Safe Dynamic Runtime Loading (No Compile-Time Native Link Required)**: As of `0.1.3`, loads optional native shared libraries lazily via `dynload` (`SafeRegistry` + `ResolveCandidates`)—preserving active backends across failed reloads, retiring replaced handles safely, avoiding raw `dlopen`/`LoadLibraryA` calls in `dialogs`, and returning explicit `.Err(DialogError{ kind: .LibraryNotFound, ... })` when absent—ideal for headless CI and optional desktop integrations.
 
 ## Runtime Native Libraries & OS Support
 

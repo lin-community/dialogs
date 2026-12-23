@@ -1,152 +1,50 @@
-//! Cross-platform `std.ffi` dynamic shared-library loader for `tinyfiledialogs` and `libtray`.
+//! Cross-platform `dynload`-backed dynamic shared-library loader for `tinyfiledialogs` and `libtray`.
 
 import core.ffi
-import std.alloc
-import std.ffi as sffi
-import std.os
+import dynload
 
-// --- Platform Dynamic Library Primitives ---
-
-@When(BuildTarget.OS == .Windows)
-@Extern("LoadLibraryA", lib: "kernel32")
-fun win_load_library(name: *U8) -> ?*ffi.CVoid
-
-@When(BuildTarget.OS == .Windows)
-@Extern("GetProcAddress", lib: "kernel32")
-fun win_get_proc_address(handle: *ffi.CVoid, name: *U8) -> ?*ffi.CVoid
-
-@When(BuildTarget.OS == .Windows)
-@Extern("FreeLibrary", lib: "kernel32")
-fun win_free_library(handle: *ffi.CVoid) -> I32
-
-@When(BuildTarget.IS_UNIX)
-@Extern("dlopen", lib: "dl")
-fun unix_dlopen(name: *U8, flags: I32) -> ?*ffi.CVoid
-
-@When(BuildTarget.IS_UNIX)
-@Extern("dlsym", lib: "dl")
-fun unix_dlsym(handle: *ffi.CVoid, name: *U8) -> ?*ffi.CVoid
-
-@When(BuildTarget.IS_UNIX)
-@Extern("dlclose", lib: "dl")
-fun unix_dlclose(handle: *ffi.CVoid) -> I32
-
-@When(BuildTarget.OS == .Windows)
-fun DynOpen(path: String) -> ?*ffi.CVoid {
-	let cpath = match sffi.ToCString(path) {
-		.Some(p) => p
-		.None => return .None
-	}
-	defer {
-		unsafe alloc.Free(cpath)
-	}
-	unsafe win_load_library(cpath)
-}
-
-@When(BuildTarget.IS_UNIX)
-fun DynOpen(path: String) -> ?*ffi.CVoid {
-	let cpath = match sffi.ToCString(path) {
-		.Some(p) => p
-		.None => return .None
-	}
-	defer {
-		unsafe alloc.Free(cpath)
-	}
-	// RTLD_LAZY = 1 across macOS, Linux, and BSDs.
-	unsafe unix_dlopen(cpath, 1)
-}
-
-@When(BuildTarget.OS != .Windows && !BuildTarget.IS_UNIX)
-fun DynOpen(path: String) -> ?*ffi.CVoid {
-	_ = path
-	.None
-}
-
-@When(BuildTarget.OS == .Windows)
-fun DynSym(handle: *ffi.CVoid, name: String) -> ?*ffi.CVoid {
-	let cname = match sffi.ToCString(name) {
-		.Some(p) => p
-		.None => return .None
-	}
-	defer {
-		unsafe alloc.Free(cname)
-	}
-	unsafe win_get_proc_address(handle, cname)
-}
-
-@When(BuildTarget.IS_UNIX)
-fun DynSym(handle: *ffi.CVoid, name: String) -> ?*ffi.CVoid {
-	let cname = match sffi.ToCString(name) {
-		.Some(p) => p
-		.None => return .None
-	}
-	defer {
-		unsafe alloc.Free(cname)
-	}
-	unsafe unix_dlsym(handle, cname)
-}
-
-@When(BuildTarget.OS != .Windows && !BuildTarget.IS_UNIX)
-fun DynSym(handle: *ffi.CVoid, name: String) -> ?*ffi.CVoid {
-	_ = handle
-	_ = name
-	.None
-}
-
-@When(BuildTarget.OS == .Windows)
-fun DynClose(handle: *ffi.CVoid) {
-	_ = unsafe win_free_library(handle)
-}
-
-@When(BuildTarget.IS_UNIX)
-fun DynClose(handle: *ffi.CVoid) {
-	_ = unsafe unix_dlclose(handle)
-}
-
-@When(BuildTarget.OS != .Windows && !BuildTarget.IS_UNIX)
-fun DynClose(handle: *ffi.CVoid) {
-	_ = handle
-}
-
-@When(BuildTarget.OS == .Windows)
+/// Returns the normalized host OS identifier (`"windows"`, `"macos"`, or `"linux"`).
 pub fun HostOsName() -> String {
-	"windows"
-}
-
-@When(BuildTarget.OS == .MacOS)
-pub fun HostOsName() -> String {
-	"macos"
-}
-
-@When(BuildTarget.OS != .Windows && BuildTarget.OS != .MacOS)
-pub fun HostOsName() -> String {
-	"linux"
+	dynload.HostOsName()
 }
 
 /// Returns candidate `tinyfiledialogs` shared library paths for the current host,
-/// honoring `overridePath` and the `LIN_DIALOGS_LIB` environment variable.
+/// honoring `overridePath` (exact, no fallback) and the `LIN_DIALOGS_LIB` environment variable.
 pub fun CandidateDialogLibraryPaths(overridePath: String) -> List[String] {
-	let envPath = match os.LookupEnv("LIN_DIALOGS_LIB") {
-		.Some(v) => v
-		.None => ""
-	}
-	ResolveDialogLibraryCandidates(overridePath, envPath, HostOsName())
+	dynload.ResolveCandidates(TrimAscii(overridePath), "LIN_DIALOGS_LIB", DefaultDialogLibraryNames(HostOsName()))
 }
 
 /// Returns candidate `libtray` shared library paths for the current host,
-/// honoring `overridePath` and the `LIN_TRAY_LIB` environment variable.
+/// honoring `overridePath` (exact, no fallback) and the `LIN_TRAY_LIB` environment variable.
 pub fun CandidateTrayLibraryPaths(overridePath: String) -> List[String] {
-	let envPath = match os.LookupEnv("LIN_TRAY_LIB") {
-		.Some(v) => v
-		.None => ""
+	dynload.ResolveCandidates(TrimAscii(overridePath), "LIN_TRAY_LIB", DefaultTrayLibraryNames(HostOsName()))
+}
+
+fun MapDialogDynError(err: dynload.DynError) -> DialogError {
+	match err.kind {
+		.SymbolNotFound => DialogError.SymbolNotFound(err.message)
+		.InvalidPath => DialogError.InvalidArgument(err.message)
+		.InvalidSymbol => DialogError.InvalidArgument(err.message)
+		.Closed => DialogError.BackendFailed(err.message)
+		.OpenFailed => DialogError.LibraryNotFound(err.message + "; set LIN_DIALOGS_LIB or install libtinyfiledialogs")
+		.NoCandidates => DialogError.LibraryNotFound(err.message + "; set LIN_DIALOGS_LIB or install libtinyfiledialogs")
 	}
-	ResolveTrayLibraryCandidates(overridePath, envPath, HostOsName())
+}
+
+fun MapTrayDynError(err: dynload.DynError) -> DialogError {
+	match err.kind {
+		.SymbolNotFound => DialogError.SymbolNotFound(err.message)
+		.InvalidPath => DialogError.InvalidArgument(err.message)
+		.InvalidSymbol => DialogError.InvalidArgument(err.message)
+		.Closed => DialogError.BackendFailed(err.message)
+		.OpenFailed => DialogError.LibraryNotFound(err.message + "; set LIN_TRAY_LIB or install libtray")
+		.NoCandidates => DialogError.LibraryNotFound(err.message + "; set LIN_TRAY_LIB or install libtray")
+	}
 }
 
 // --- tinyfiledialogs C API Function Table ---
 
 struct TinyfdApi {
-	handle: *ffi.CVoid
 	path: String
 	messageBox: ffi.CFunc[(*U8, *U8, *U8, *U8, I32) -> I32]
 	notifyPopup: ?ffi.CFunc[(*U8, *U8, *U8) -> I32]
@@ -158,94 +56,64 @@ struct TinyfdApi {
 	beep: ?ffi.CFunc[() -> Unit]
 }
 
-fun RequireSymbol(handle: *ffi.CVoid, name: String) -> *ffi.CVoid ! DialogError {
-	match DynSym(handle, name) {
-		.Some(ptr) => .Ok(ptr)
-		.None => .Err(DialogError.SymbolNotFound("missing native symbol: " + name))
-	}
-}
+fun ResolveTinyfdApi(handle: dynload.DynHandle, path: String) -> ^TinyfdApi ! dynload.DynError {
+	let pMsgBox = try dynload.Sym(handle, "tinyfd_messageBox")
+	let pOpen = try dynload.Sym(handle, "tinyfd_openFileDialog")
+	let pSave = try dynload.Sym(handle, "tinyfd_saveFileDialog")
+	let pFolder = try dynload.Sym(handle, "tinyfd_selectFolderDialog")
 
-fun LoadTinyfdFromHandle(handle: *ffi.CVoid, path: String) -> ^TinyfdApi ! DialogError {
-	let pMsgBox = try RequireSymbol(handle, "tinyfd_messageBox")
-	let pOpen = try RequireSymbol(handle, "tinyfd_openFileDialog")
-	let pSave = try RequireSymbol(handle, "tinyfd_saveFileDialog")
-	let pFolder = try RequireSymbol(handle, "tinyfd_selectFolderDialog")
-
-	var optNotify: ?ffi.CFunc[(*U8, *U8, *U8) -> I32] = .None
-	if let .Some(p) = DynSym(handle, "tinyfd_notifyPopup") {
-		optNotify = .Some(p as ffi.CFunc[(*U8, *U8, *U8) -> I32])
+	let optNotify: ?ffi.CFunc[(*U8, *U8, *U8) -> I32] = match dynload.Sym(handle, "tinyfd_notifyPopup") {
+		.Ok(sym) => .Some(sym.AsFunc[(*U8, *U8, *U8) -> I32]())
+		.Err(_) => .None
 	}
-	var optInput: ?ffi.CFunc[(*U8, *U8, ?*U8) -> ?*U8] = .None
-	if let .Some(p) = DynSym(handle, "tinyfd_inputBox") {
-		optInput = .Some(p as ffi.CFunc[(*U8, *U8, ?*U8) -> ?*U8])
+	let optInput: ?ffi.CFunc[(*U8, *U8, ?*U8) -> ?*U8] = match dynload.Sym(handle, "tinyfd_inputBox") {
+		.Ok(sym) => .Some(sym.AsFunc[(*U8, *U8, ?*U8) -> ?*U8]())
+		.Err(_) => .None
 	}
-	var optColor: ?ffi.CFunc[(*U8, ?*U8, ?*U8, *U8) -> ?*U8] = .None
-	if let .Some(p) = DynSym(handle, "tinyfd_colorChooser") {
-		optColor = .Some(p as ffi.CFunc[(*U8, ?*U8, ?*U8, *U8) -> ?*U8])
+	let optColor: ?ffi.CFunc[(*U8, ?*U8, ?*U8, *U8) -> ?*U8] = match dynload.Sym(handle, "tinyfd_colorChooser") {
+		.Ok(sym) => .Some(sym.AsFunc[(*U8, ?*U8, ?*U8, *U8) -> ?*U8]())
+		.Err(_) => .None
 	}
-	var optBeep: ?ffi.CFunc[() -> Unit] = .None
-	if let .Some(p) = DynSym(handle, "tinyfd_beep") {
-		optBeep = .Some(p as ffi.CFunc[() -> Unit])
+	let optBeep: ?ffi.CFunc[() -> Unit] = match dynload.Sym(handle, "tinyfd_beep") {
+		.Ok(sym) => .Some(sym.AsFunc[() -> Unit]())
+		.Err(_) => .None
 	}
 
 	.Ok(box TinyfdApi{
-		handle: handle
 		path: path
-		messageBox: pMsgBox as ffi.CFunc[(*U8, *U8, *U8, *U8, I32) -> I32]
+		messageBox: pMsgBox.AsFunc[(*U8, *U8, *U8, *U8, I32) -> I32]()
 		notifyPopup: optNotify
-		openFileDialog: pOpen as ffi.CFunc[(*U8, *U8, I32, ?*ffi.CVoid, ?*U8, I32) -> ?*U8]
-		saveFileDialog: pSave as ffi.CFunc[(*U8, *U8, I32, ?*ffi.CVoid, ?*U8) -> ?*U8]
-		selectFolderDialog: pFolder as ffi.CFunc[(*U8, *U8) -> ?*U8]
+		openFileDialog: pOpen.AsFunc[(*U8, *U8, I32, ?*ffi.CVoid, ?*U8, I32) -> ?*U8]()
+		saveFileDialog: pSave.AsFunc[(*U8, *U8, I32, ?*ffi.CVoid, ?*U8) -> ?*U8]()
+		selectFolderDialog: pFolder.AsFunc[(*U8, *U8) -> ?*U8]()
 		inputBox: optInput
 		colorChooser: optColor
 		beep: optBeep
 	})
 }
 
-unsafe var gDialogApi: ?^TinyfdApi = .None
+// Registry handle is initialized once and never reassigned; inner state is synchronized by dynload.SafeRegistry.
+unsafe var gDialogRegistry: dynload.SafeRegistry[^TinyfdApi] = dynload.SafeRegistry[^TinyfdApi].New()
+
+fun DialogRegistry() -> dynload.SafeRegistry[^TinyfdApi] {
+	unsafe gDialogRegistry
+}
 
 fun LoadTinyfdApi(overridePath: String) -> ^TinyfdApi ! DialogError {
+	let reg = DialogRegistry()
 	if overridePath.Len() == 0 {
-		if let .Some(cached) = unsafe gDialogApi {
+		if let .Some(cached) = reg.Current() {
 			return .Ok(cached)
 		}
-	}
-
-	let candidates = if overridePath.Len() > 0 {
-		let single: List[String] = [overridePath]
-		single
-	} else {
-		CandidateDialogLibraryPaths("")
-	}
-
-	var tried = ""
-	var i: I64 = 0
-	for i < candidates.Len() {
-		let cand = candidates[i]
-		if tried.Len() > 0 {
-			tried = tried + ", "
+		match reg.LoadCandidates(CandidateDialogLibraryPaths(""), ResolveTinyfdApi) {
+			.Ok(api) => return .Ok(api)
+			.Err(err) => return .Err(MapDialogDynError(err))
 		}
-		tried = tried + cand
-		if let .Some(handle) = DynOpen(cand) {
-			match LoadTinyfdFromHandle(handle, cand) {
-				.Ok(api) => {
-					if overridePath.Len() == 0 {
-						unsafe {
-							gDialogApi = .Some(api)
-						}
-					}
-					return .Ok(api)
-				}
-				.Err(err) => {
-					DynClose(handle)
-					return .Err(err)
-				}
-			}
-		}
-		i += 1
 	}
-
-	.Err(DialogError.LibraryNotFound("unable to load tinyfiledialogs shared library (tried: " + tried + "); set LIN_DIALOGS_LIB or install libtinyfiledialogs"))
+	match reg.LoadFrom(overridePath, ResolveTinyfdApi) {
+		.Ok(api) => .Ok(api)
+		.Err(err) => .Err(MapDialogDynError(err))
+	}
 }
 
 /// Explicitly loads the `tinyfiledialogs` shared library from `path` and caches it as the active dialog backend.
@@ -253,10 +121,7 @@ pub fun LoadDialogLibraryFrom(path: String) -> Unit ! DialogError {
 	if TrimAscii(path).Len() == 0 {
 		return .Err(DialogError.InvalidArgument("dialog library path must not be empty"))
 	}
-	let api = try LoadTinyfdApi(path)
-	unsafe {
-		gDialogApi = .Some(api)
-	}
+	_ = try LoadTinyfdApi(path)
 	.Ok(.())
 }
 
@@ -270,16 +135,12 @@ pub fun IsDialogLibraryAvailable() -> Bool {
 
 /// Returns the loaded `tinyfiledialogs` shared library path, or `""` if none is loaded.
 pub fun LoadedDialogLibraryPath() -> String {
-	match unsafe gDialogApi {
-		.Some(api) => api.path
-		.None => ""
-	}
+	DialogRegistry().CurrentPath()
 }
 
 // --- libtray C API Function Table ---
 
 struct TrayApi {
-	handle: *ffi.CVoid
 	path: String
 	trayInit: ffi.CFunc[(*ffi.CVoid) -> I32]
 	trayLoop: ffi.CFunc[(I32) -> I32]
@@ -287,66 +148,43 @@ struct TrayApi {
 	trayExit: ffi.CFunc[() -> Unit]
 }
 
-fun LoadTrayFromHandle(handle: *ffi.CVoid, path: String) -> ^TrayApi ! DialogError {
-	let pInit = try RequireSymbol(handle, "tray_init")
-	let pLoop = try RequireSymbol(handle, "tray_loop")
-	let pUpdate = try RequireSymbol(handle, "tray_update")
-	let pExit = try RequireSymbol(handle, "tray_exit")
+fun ResolveTrayApi(handle: dynload.DynHandle, path: String) -> ^TrayApi ! dynload.DynError {
+	let pInit = try dynload.Sym(handle, "tray_init")
+	let pLoop = try dynload.Sym(handle, "tray_loop")
+	let pUpdate = try dynload.Sym(handle, "tray_update")
+	let pExit = try dynload.Sym(handle, "tray_exit")
 
 	.Ok(box TrayApi{
-		handle: handle
 		path: path
-		trayInit: pInit as ffi.CFunc[(*ffi.CVoid) -> I32]
-		trayLoop: pLoop as ffi.CFunc[(I32) -> I32]
-		trayUpdate: pUpdate as ffi.CFunc[(*ffi.CVoid) -> Unit]
-		trayExit: pExit as ffi.CFunc[() -> Unit]
+		trayInit: pInit.AsFunc[(*ffi.CVoid) -> I32]()
+		trayLoop: pLoop.AsFunc[(I32) -> I32]()
+		trayUpdate: pUpdate.AsFunc[(*ffi.CVoid) -> Unit]()
+		trayExit: pExit.AsFunc[() -> Unit]()
 	})
 }
 
-unsafe var gTrayApi: ?^TrayApi = .None
+// Registry handle is initialized once and never reassigned; inner state is synchronized by dynload.SafeRegistry.
+unsafe var gTrayRegistry: dynload.SafeRegistry[^TrayApi] = dynload.SafeRegistry[^TrayApi].New()
+
+fun TrayRegistry() -> dynload.SafeRegistry[^TrayApi] {
+	unsafe gTrayRegistry
+}
 
 fun LoadTrayApi(overridePath: String) -> ^TrayApi ! DialogError {
+	let reg = TrayRegistry()
 	if overridePath.Len() == 0 {
-		if let .Some(cached) = unsafe gTrayApi {
+		if let .Some(cached) = reg.Current() {
 			return .Ok(cached)
 		}
-	}
-
-	let candidates = if overridePath.Len() > 0 {
-		let single: List[String] = [overridePath]
-		single
-	} else {
-		CandidateTrayLibraryPaths("")
-	}
-
-	var tried = ""
-	var i: I64 = 0
-	for i < candidates.Len() {
-		let cand = candidates[i]
-		if tried.Len() > 0 {
-			tried = tried + ", "
+		match reg.LoadCandidates(CandidateTrayLibraryPaths(""), ResolveTrayApi) {
+			.Ok(api) => return .Ok(api)
+			.Err(err) => return .Err(MapTrayDynError(err))
 		}
-		tried = tried + cand
-		if let .Some(handle) = DynOpen(cand) {
-			match LoadTrayFromHandle(handle, cand) {
-				.Ok(api) => {
-					if overridePath.Len() == 0 {
-						unsafe {
-							gTrayApi = .Some(api)
-						}
-					}
-					return .Ok(api)
-				}
-				.Err(err) => {
-					DynClose(handle)
-					return .Err(err)
-				}
-			}
-		}
-		i += 1
 	}
-
-	.Err(DialogError.LibraryNotFound("unable to load system tray shared library (tried: " + tried + "); set LIN_TRAY_LIB or install libtray"))
+	match reg.LoadFrom(overridePath, ResolveTrayApi) {
+		.Ok(api) => .Ok(api)
+		.Err(err) => .Err(MapTrayDynError(err))
+	}
 }
 
 /// Explicitly loads the `libtray` shared library from `path` and caches it as the active tray backend.
@@ -354,10 +192,7 @@ pub fun LoadTrayLibraryFrom(path: String) -> Unit ! DialogError {
 	if TrimAscii(path).Len() == 0 {
 		return .Err(DialogError.InvalidArgument("tray library path must not be empty"))
 	}
-	let api = try LoadTrayApi(path)
-	unsafe {
-		gTrayApi = .Some(api)
-	}
+	_ = try LoadTrayApi(path)
 	.Ok(.())
 }
 
@@ -371,10 +206,7 @@ pub fun IsTrayLibraryAvailable() -> Bool {
 
 /// Returns the loaded `libtray` shared library path, or `""` if none is loaded.
 pub fun LoadedTrayLibraryPath() -> String {
-	match unsafe gTrayApi {
-		.Some(api) => api.path
-		.None => ""
-	}
+	TrayRegistry().CurrentPath()
 }
 
 /// Returns a summary of the current host platform and dynamic backend availability.

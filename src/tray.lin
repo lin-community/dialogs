@@ -136,7 +136,7 @@ fun HasSeenId(seen: List[String], id: String) -> Bool {
 
 fun ValidateMenuTree(items: List[TrayMenuItem], depth: I64, seenIds: List[String]) -> Unit ! DialogError {
 	if depth > MAX_TRAY_MENU_DEPTH {
-		return .Err(DialogError.InvalidMenu("tray menu nesting exceeds maximum depth of " + I64ToString(MAX_TRAY_MENU_DEPTH)))
+		return .Err(DialogError.InvalidMenu("tray menu nesting exceeds maximum depth of " + MAX_TRAY_MENU_DEPTH.ToString()))
 	}
 	var i: I64 = 0
 	for i < items.Len() {
@@ -434,7 +434,7 @@ def TrayIcon {
 		let rc = unsafe initFn.Call(buf.cTray as *ffi.CVoid)
 		if rc < 0 {
 			FreeNativeTrayBuffer(buf)
-			return .Err(DialogError.BackendFailed("tray_init returned error code " + I64ToString(rc as I64)))
+			return .Err(DialogError.BackendFailed("tray_init returned error code " + (rc as I64).ToString()))
 		}
 		if let .Some(oldBuf) = self.nativeBuf {
 			FreeNativeTrayBuffer(oldBuf)
