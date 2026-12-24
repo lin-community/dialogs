@@ -1,0 +1,38 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.testing
+
+@Bench
+fun BenchFilterFormatting(b: ^testing.Bench) {
+	let filters: List[FileFilter] = [FileFilter.New("Images", ["*.PNG", ".jpg", "png", "jpeg", "webp"]), FileFilter.New("Documents", ["pdf", "md", "txt", "png"])]
+	b.Iter(() => {
+		let pats = FormatFilterPatterns(filters)
+		let desc = FormatFilterDescription(filters, "")
+		let nfd = SerializeNfdFilters(filters)
+		b.Keep(pats.Len() + desc.Len() + nfd.Len())
+	})
+}
+
+@Bench
+fun BenchPathAndTextSanitization(b: ^testing.Bench) {
+	b.Iter(() => {
+		let norm = NormalizePath("/opt//demo///nested//docs/", "macos")
+		let joined = JoinDefaultPath(norm, "report.csv", "macos")
+		let safe = SanitizeDialogText("Export \"report\" and `summary`")
+		let parts = SplitMultiPaths("/a/one.txt|/b/two.txt|/c/three.txt|/d/four.txt")
+		b.Keep(joined.Len() + safe.Len() + parts.Len())
+	})
+}
+
+@Bench
+fun BenchTrayConfigValidation(b: ^testing.Bench) {
+	let cfg = TrayConfig.New("/opt/app/icon.png").WithTooltip("Lin Companion").WithTitle("Lin").AddItem(TrayMenuItem.Item("open", "Open Window")).AddItem(TrayMenuItem.Submenu("prefs", "Preferences", [TrayMenuItem.Checkbox("autostart", "Start on login", true), TrayMenuItem.Item("logs", "Open Logs").WithDisabled(true)])).AddItem(TrayMenuItem.Separator()).AddItem(TrayMenuItem.Item("quit", "Quit"))
+	b.Iter(() => {
+		let ok = match cfg.Validate() {
+			.Ok(_) => 1
+			.Err(_) => 0
+		}
+		let ids = cfg.FlattenItemIds()
+		b.Keep(ok + ids.Len())
+	})
+}

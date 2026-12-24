@@ -276,6 +276,7 @@ fun TestCAbiMarshalingAndBufferCleanup(t: ^testing.Test) {
 	match cPats.ptr {
 		.Some(raw) => {
 			let slots = raw as *USize
+			// SAFETY: cPats was allocated with 2 valid NUL-terminated C strings and is freed after this block.
 			unsafe {
 				let s0 = ffi.StringFromC(slots[0] as *U8)
 				let s1 = ffi.StringFromC(slots[1] as *U8)
@@ -290,6 +291,7 @@ fun TestCAbiMarshalingAndBufferCleanup(t: ^testing.Test) {
 	// Exercise native CTray + nested CTrayMenu marshaling & cleanup headlessly
 	let cfg = TrayConfig.New("/app/icon.png").AddItem(TrayMenuItem.Item("show", "Show")).AddItem(TrayMenuItem.Submenu("more", "More", [TrayMenuItem.Checkbox("flag", "Enabled", true)])).AddItem(TrayMenuItem.Separator())
 	let buf = BuildNativeTrayBuffer(cfg)
+	// SAFETY: buf holds valid NUL-terminated strings and a sentinel-terminated menu array freed after this block.
 	unsafe {
 		let trayVal = buf.cTray[0]
 		match trayVal.icon {

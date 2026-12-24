@@ -92,10 +92,11 @@ fun ResolveTinyfdApi(handle: dynload.DynHandle, path: String) -> ^TinyfdApi ! dy
 	})
 }
 
-// Registry handle is initialized once and never reassigned; inner state is synchronized by dynload.SafeRegistry.
+// SAFETY: Initialized once and never reassigned; inner state is synchronized by dynload.SafeRegistry.
 unsafe var gDialogRegistry: dynload.SafeRegistry[^TinyfdApi] = dynload.SafeRegistry[^TinyfdApi].New()
 
 fun DialogRegistry() -> dynload.SafeRegistry[^TinyfdApi] {
+	// SAFETY: Returns the immutable global SafeRegistry handle; all mutations are synchronized internally.
 	unsafe gDialogRegistry
 }
 
@@ -163,10 +164,11 @@ fun ResolveTrayApi(handle: dynload.DynHandle, path: String) -> ^TrayApi ! dynloa
 	})
 }
 
-// Registry handle is initialized once and never reassigned; inner state is synchronized by dynload.SafeRegistry.
+// SAFETY: Initialized once and never reassigned; inner state is synchronized by dynload.SafeRegistry.
 unsafe var gTrayRegistry: dynload.SafeRegistry[^TrayApi] = dynload.SafeRegistry[^TrayApi].New()
 
 fun TrayRegistry() -> dynload.SafeRegistry[^TrayApi] {
+	// SAFETY: Returns the immutable global SafeRegistry handle; all mutations are synchronized internally.
 	unsafe gTrayRegistry
 }
 

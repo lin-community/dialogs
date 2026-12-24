@@ -300,6 +300,7 @@ struct NativeTrayBuffer {
 fun AllocCMenuArray(items: List[TrayMenuItem], allocs: List[*ffi.CVoid]) -> *CTrayMenu {
 	let count = items.Len() + 1 // null-terminated sentinel entry
 	let elemSize = SizeOf[CTrayMenu]()
+	// SAFETY: Allocates count * SizeOf[CTrayMenu]() bytes (count >= 1), tracked in allocs for cleanup in FreeNativeTrayBuffer.
 	let raw = (unsafe alloc.Alloc[U8](count * elemSize)) as *ffi.CVoid
 	allocs.Push(raw)
 	let arr = raw as *CTrayMenu
@@ -314,6 +315,7 @@ fun AllocCMenuArray(items: List[TrayMenuItem], allocs: List[*ffi.CVoid]) -> *CTr
 		}
 		allocs.Push(cText as *ffi.CVoid)
 		let subPtr: ?*CTrayMenu = if it.children.Len() > 0 { .Some(AllocCMenuArray(it.children, allocs)) } else { .None }
+		// SAFETY: i < items.Len() < count, so arr[i] is within the allocated CTrayMenu buffer; cText and subPtr stay live in allocs.
 		unsafe {
 			arr[i] = CTrayMenu{
 				text: .Some(cText)
@@ -332,6 +334,7 @@ fun AllocCMenuArray(items: List[TrayMenuItem], allocs: List[*ffi.CVoid]) -> *CTr
 
 fun BuildNativeTrayBuffer(cfg: TrayConfig) -> NativeTrayBuffer {
 	let allocs: List[*ffi.CVoid] = []
+	// SAFETY: Allocates SizeOf[CTray]() bytes, tracked in allocs for cleanup in FreeNativeTrayBuffer.
 	let rawTray = (unsafe alloc.Alloc[U8](SizeOf[CTray]())) as *ffi.CVoid
 	allocs.Push(rawTray)
 	let cTray = rawTray as *CTray
@@ -342,6 +345,7 @@ fun BuildNativeTrayBuffer(cfg: TrayConfig) -> NativeTrayBuffer {
 	}
 	allocs.Push(cIcon as *ffi.CVoid)
 	let cMenu = AllocCMenuArray(cfg.menu, allocs)
+	// SAFETY: cTray points to a freshly allocated CTray buffer; cIcon and cMenu remain valid in allocs until FreeNativeTrayBuffer.
 	unsafe {
 		cTray[0] = CTray{ icon: .Some(cIcon); menu: .Some(cMenu) }
 	}
@@ -351,6 +355,7 @@ fun BuildNativeTrayBuffer(cfg: TrayConfig) -> NativeTrayBuffer {
 fun FreeNativeTrayBuffer(buf: NativeTrayBuffer) {
 	var i: I64 = 0
 	for i < buf.allocs.Len() {
+		// SAFETY: Each pointer in buf.allocs was allocated by alloc.Alloc or sffi.ToCString and is freed once when tearing down buf.
 		unsafe alloc.Free(buf.allocs[i])
 		i += 1
 	}
@@ -431,6 +436,7 @@ def TrayIcon {
 		let api = try LoadTrayApi("")
 		let buf = BuildNativeTrayBuffer(self.config)
 		let initFn = api.trayInit
+		// SAFETY: initFn was resolved from libtray with matching C ABI; buf.cTray and its allocations stay live during and after init.
 		let rc = unsafe initFn.Call(buf.cTray as *ffi.CVoid)
 		if rc < 0 {
 			FreeNativeTrayBuffer(buf)
@@ -457,6 +463,7 @@ def TrayIcon {
 		}
 		let nextBuf = BuildNativeTrayBuffer(self.config)
 		let updFn = api.trayUpdate
+		// SAFETY: updFn was resolved from libtray with matching C ABI; nextBuf.cTray stays live across the call and replaces self.nativeBuf.
 		unsafe updFn.Call(nextBuf.cTray as *ffi.CVoid)
 		if let .Some(oldBuf) = self.nativeBuf {
 			FreeNativeTrayBuffer(oldBuf)
@@ -478,6 +485,7 @@ def TrayIcon {
 		}
 		let loopFn = api.trayLoop
 		let flag: I32 = if blocking { 1 } else { 0 }
+		// SAFETY: loopFn was resolved from libtray with matching C ABI and native tray is initialized.
 		let rc = unsafe loopFn.Call(flag)
 		.Ok(rc == 0)
 	}
@@ -488,6 +496,7 @@ def TrayIcon {
 		if self.nativeActive {
 			if let .Some(api) = self.api {
 				let exitFn = api.trayExit
+				// SAFETY: exitFn was resolved from libtray with matching C ABI and is called only while nativeActive is true.
 				unsafe exitFn.Call()
 			}
 			self.nativeActive = false

@@ -20,6 +20,7 @@ struct CPatternArray {
 fun AllocCPatterns(patterns: List[String]) -> CPatternArray {
 	let n = patterns.Len()
 	if n == 0 { return CPatternArray{ ptr: .None; count: 0; cStrings: [] } }
+	// SAFETY: n > 0, so allocates space for n C string pointers freed later by FreeCPatterns.
 	let raw = (unsafe alloc.Alloc[U8](n * SizeOf[USize]())) as *ffi.CVoid
 	let slots = raw as *USize
 	let cStrings: List[*ffi.CVoid] = []
@@ -30,6 +31,7 @@ fun AllocCPatterns(patterns: List[String]) -> CPatternArray {
 			.None => panic "pattern contains interior NUL byte"
 		}
 		cStrings.Push(cs as *ffi.CVoid)
+		// SAFETY: i < n is within the allocated slots buffer; cs is retained in cStrings until FreeCPatterns frees it.
 		unsafe {
 			slots[i] = cs as USize
 		}
@@ -41,10 +43,12 @@ fun AllocCPatterns(patterns: List[String]) -> CPatternArray {
 fun FreeCPatterns(arr: CPatternArray) {
 	var i: I64 = 0
 	for i < arr.cStrings.Len() {
+		// SAFETY: Each pointer in arr.cStrings was allocated by sffi.ToCString and is freed once.
 		unsafe alloc.Free(arr.cStrings[i])
 		i += 1
 	}
 	if let .Some(p) = arr.ptr {
+		// SAFETY: p was allocated by alloc.Alloc in AllocCPatterns and is freed once.
 		unsafe alloc.Free(p)
 	}
 }
@@ -64,10 +68,12 @@ pub fun OpenFile(opts: OpenFileOptions) -> ?String ! DialogError {
 
 	let cTitle = try ToCStringOrErr(title)
 	defer {
+		// SAFETY: cTitle was allocated by sffi.ToCString and is freed once on scope exit.
 		unsafe alloc.Free(cTitle as *ffi.CVoid)
 	}
 	let cDef = try ToCStringOrErr(defPath)
 	defer {
+		// SAFETY: cDef was allocated by sffi.ToCString and is freed once on scope exit.
 		unsafe alloc.Free(cDef as *ffi.CVoid)
 	}
 
@@ -79,14 +85,19 @@ pub fun OpenFile(opts: OpenFileOptions) -> ?String ! DialogError {
 	let cDescOpt: ?*U8 = if desc.Len() > 0 { sffi.ToCString(desc) } else { .None }
 	defer {
 		if let .Some(p) = cDescOpt {
+			// SAFETY: p was allocated by sffi.ToCString and is freed once on scope exit.
 			unsafe alloc.Free(p as *ffi.CVoid)
 		}
 	}
 
 	let openFn = api.openFileDialog
+	// SAFETY: openFn was resolved from tinyfiledialogs with matching C ABI; all C strings and pattern pointers stay valid for the call.
 	let resPtr = unsafe openFn.Call(cTitle, cDef, cPats.count, cPats.ptr, cDescOpt, 0)
 	match resPtr {
-		.Some(p) => .Ok(.Some(unsafe sffi.StringFromC(p)))
+		.Some(p) => {
+			// SAFETY: tinyfiledialogs returns a valid NUL-terminated C string when non-NULL.
+			.Ok(.Some(unsafe sffi.StringFromC(p)))
+		}
 		.None => .Ok(.None)
 	}
 }
@@ -105,10 +116,12 @@ pub fun OpenFiles(opts: OpenFileOptions) -> List[String] ! DialogError {
 
 	let cTitle = try ToCStringOrErr(title)
 	defer {
+		// SAFETY: cTitle was allocated by sffi.ToCString and is freed once on scope exit.
 		unsafe alloc.Free(cTitle as *ffi.CVoid)
 	}
 	let cDef = try ToCStringOrErr(defPath)
 	defer {
+		// SAFETY: cDef was allocated by sffi.ToCString and is freed once on scope exit.
 		unsafe alloc.Free(cDef as *ffi.CVoid)
 	}
 
@@ -120,14 +133,20 @@ pub fun OpenFiles(opts: OpenFileOptions) -> List[String] ! DialogError {
 	let cDescOpt: ?*U8 = if desc.Len() > 0 { sffi.ToCString(desc) } else { .None }
 	defer {
 		if let .Some(p) = cDescOpt {
+			// SAFETY: p was allocated by sffi.ToCString and is freed once on scope exit.
 			unsafe alloc.Free(p as *ffi.CVoid)
 		}
 	}
 
 	let openFn = api.openFileDialog
+	// SAFETY: openFn was resolved from tinyfiledialogs with matching C ABI; all C strings and pattern pointers stay valid for the call.
 	let resPtr = unsafe openFn.Call(cTitle, cDef, cPats.count, cPats.ptr, cDescOpt, 1)
 	match resPtr {
-		.Some(p) => .Ok(SplitMultiPaths(unsafe sffi.StringFromC(p)))
+		.Some(p) => {
+			// SAFETY: tinyfiledialogs returns a valid NUL-terminated C string when non-NULL.
+			let raw = unsafe sffi.StringFromC(p)
+			.Ok(SplitMultiPaths(raw))
+		}
 		.None => .Ok([])
 	}
 }
@@ -146,10 +165,12 @@ pub fun SaveFile(opts: SaveFileOptions) -> ?String ! DialogError {
 
 	let cTitle = try ToCStringOrErr(title)
 	defer {
+		// SAFETY: cTitle was allocated by sffi.ToCString and is freed once on scope exit.
 		unsafe alloc.Free(cTitle as *ffi.CVoid)
 	}
 	let cDef = try ToCStringOrErr(defPath)
 	defer {
+		// SAFETY: cDef was allocated by sffi.ToCString and is freed once on scope exit.
 		unsafe alloc.Free(cDef as *ffi.CVoid)
 	}
 
@@ -161,14 +182,19 @@ pub fun SaveFile(opts: SaveFileOptions) -> ?String ! DialogError {
 	let cDescOpt: ?*U8 = if desc.Len() > 0 { sffi.ToCString(desc) } else { .None }
 	defer {
 		if let .Some(p) = cDescOpt {
+			// SAFETY: p was allocated by sffi.ToCString and is freed once on scope exit.
 			unsafe alloc.Free(p as *ffi.CVoid)
 		}
 	}
 
 	let saveFn = api.saveFileDialog
+	// SAFETY: saveFn was resolved from tinyfiledialogs with matching C ABI; all C strings and pattern pointers stay valid for the call.
 	let resPtr = unsafe saveFn.Call(cTitle, cDef, cPats.count, cPats.ptr, cDescOpt)
 	match resPtr {
-		.Some(p) => .Ok(.Some(unsafe sffi.StringFromC(p)))
+		.Some(p) => {
+			// SAFETY: tinyfiledialogs returns a valid NUL-terminated C string when non-NULL.
+			.Ok(.Some(unsafe sffi.StringFromC(p)))
+		}
 		.None => .Ok(.None)
 	}
 }
@@ -185,17 +211,23 @@ pub fun SelectFolder(opts: FolderOptions) -> ?String ! DialogError {
 
 	let cTitle = try ToCStringOrErr(title)
 	defer {
+		// SAFETY: cTitle was allocated by sffi.ToCString and is freed once on scope exit.
 		unsafe alloc.Free(cTitle as *ffi.CVoid)
 	}
 	let cDef = try ToCStringOrErr(defPath)
 	defer {
+		// SAFETY: cDef was allocated by sffi.ToCString and is freed once on scope exit.
 		unsafe alloc.Free(cDef as *ffi.CVoid)
 	}
 
 	let folderFn = api.selectFolderDialog
+	// SAFETY: folderFn was resolved from tinyfiledialogs with matching C ABI; cTitle and cDef remain valid for the call.
 	let resPtr = unsafe folderFn.Call(cTitle, cDef)
 	match resPtr {
-		.Some(p) => .Ok(.Some(unsafe sffi.StringFromC(p)))
+		.Some(p) => {
+			// SAFETY: tinyfiledialogs returns a valid NUL-terminated C string when non-NULL.
+			.Ok(.Some(unsafe sffi.StringFromC(p)))
+		}
 		.None => .Ok(.None)
 	}
 }
@@ -207,22 +239,27 @@ pub fun MessageBox(opts: MessageBoxOptions) -> DialogButton ! DialogError {
 
 	let cTitle = try ToCStringOrErr(SanitizeDialogText(opts.title))
 	defer {
+		// SAFETY: cTitle was allocated by sffi.ToCString and is freed once on scope exit.
 		unsafe alloc.Free(cTitle as *ffi.CVoid)
 	}
 	let cMsg = try ToCStringOrErr(SanitizeDialogText(opts.message))
 	defer {
+		// SAFETY: cMsg was allocated by sffi.ToCString and is freed once on scope exit.
 		unsafe alloc.Free(cMsg as *ffi.CVoid)
 	}
 	let cType = try ToCStringOrErr(opts.buttons.ToTinyfdType())
 	defer {
+		// SAFETY: cType was allocated by sffi.ToCString and is freed once on scope exit.
 		unsafe alloc.Free(cType as *ffi.CVoid)
 	}
 	let cIcon = try ToCStringOrErr(opts.kind.ToTinyfdIcon())
 	defer {
+		// SAFETY: cIcon was allocated by sffi.ToCString and is freed once on scope exit.
 		unsafe alloc.Free(cIcon as *ffi.CVoid)
 	}
 
 	let msgFn = api.messageBox
+	// SAFETY: msgFn was resolved from tinyfiledialogs with matching C ABI; all passed C strings remain valid for the call.
 	let rc = unsafe msgFn.Call(cTitle, cMsg, cType, cIcon, opts.defaultButton)
 	.Ok(DialogButton.FromTinyfdCode(opts.buttons, rc))
 }
@@ -238,17 +275,21 @@ pub fun Notify(opts: NotifyOptions) -> Unit ! DialogError {
 
 	let cTitle = try ToCStringOrErr(SanitizeDialogText(opts.title))
 	defer {
+		// SAFETY: cTitle was allocated by sffi.ToCString and is freed once on scope exit.
 		unsafe alloc.Free(cTitle as *ffi.CVoid)
 	}
 	let cMsg = try ToCStringOrErr(SanitizeDialogText(opts.message))
 	defer {
+		// SAFETY: cMsg was allocated by sffi.ToCString and is freed once on scope exit.
 		unsafe alloc.Free(cMsg as *ffi.CVoid)
 	}
 	let cIcon = try ToCStringOrErr(opts.kind.ToNotifyIcon())
 	defer {
+		// SAFETY: cIcon was allocated by sffi.ToCString and is freed once on scope exit.
 		unsafe alloc.Free(cIcon as *ffi.CVoid)
 	}
 
+	// SAFETY: notifyFn was resolved from tinyfiledialogs with matching C ABI; all passed C strings remain valid for the call.
 	_ = unsafe notifyFn.Call(cTitle, cMsg, cIcon)
 	.Ok(.())
 }
@@ -266,10 +307,12 @@ pub fun InputBox(opts: InputBoxOptions) -> ?String ! DialogError {
 
 	let cTitle = try ToCStringOrErr(SanitizeDialogText(opts.title))
 	defer {
+		// SAFETY: cTitle was allocated by sffi.ToCString and is freed once on scope exit.
 		unsafe alloc.Free(cTitle as *ffi.CVoid)
 	}
 	let cMsg = try ToCStringOrErr(SanitizeDialogText(opts.message))
 	defer {
+		// SAFETY: cMsg was allocated by sffi.ToCString and is freed once on scope exit.
 		unsafe alloc.Free(cMsg as *ffi.CVoid)
 	}
 
@@ -277,13 +320,18 @@ pub fun InputBox(opts: InputBoxOptions) -> ?String ! DialogError {
 	let cDefOpt: ?*U8 = if opts.password { .None } else { sffi.ToCString(SanitizeDialogText(opts.defaultInput)) }
 	defer {
 		if let .Some(p) = cDefOpt {
+			// SAFETY: p was allocated by sffi.ToCString and is freed once on scope exit.
 			unsafe alloc.Free(p as *ffi.CVoid)
 		}
 	}
 
+	// SAFETY: inputFn was resolved from tinyfiledialogs with matching C ABI; all passed C strings remain valid for the call.
 	let resPtr = unsafe inputFn.Call(cTitle, cMsg, cDefOpt)
 	match resPtr {
-		.Some(p) => .Ok(.Some(unsafe sffi.StringFromC(p)))
+		.Some(p) => {
+			// SAFETY: tinyfiledialogs returns a valid NUL-terminated C string when non-NULL.
+			.Ok(.Some(unsafe sffi.StringFromC(p)))
+		}
 		.None => .Ok(.None)
 	}
 }
@@ -301,24 +349,31 @@ pub fun ColorChooser(opts: ColorChooserOptions) -> ?ColorRgb ! DialogError {
 
 	let cTitle = try ToCStringOrErr(SanitizeDialogText(opts.title))
 	defer {
+		// SAFETY: cTitle was allocated by sffi.ToCString and is freed once on scope exit.
 		unsafe alloc.Free(cTitle as *ffi.CVoid)
 	}
 	let cHexOpt: ?*U8 = if opts.defaultHex.Len() > 0 { sffi.ToCString(opts.defaultHex) } else { .None }
 	defer {
 		if let .Some(p) = cHexOpt {
+			// SAFETY: p was allocated by sffi.ToCString and is freed once on scope exit.
 			unsafe alloc.Free(p as *ffi.CVoid)
 		}
 	}
 
 	var outRgb: Array[U8, 3] = [0 as U8, 0 as U8, 0 as U8]
+	// SAFETY: colorFn was resolved from tinyfiledialogs with matching C ABI; C strings and 3-byte outRgb buffer stay valid for the call.
 	let resPtr = unsafe colorFn.Call(cTitle, cHexOpt, .None, &outRgb[0])
 	match resPtr {
-		.Some(p) => .Ok(.Some(ColorRgb{
-			r: outRgb[0]
-			g: outRgb[1]
-			b: outRgb[2]
-			hex: unsafe sffi.StringFromC(p)
-		}))
+		.Some(p) => {
+			// SAFETY: tinyfiledialogs returns a valid NUL-terminated hex C string when non-NULL.
+			let hex = unsafe sffi.StringFromC(p)
+			.Ok(.Some(ColorRgb{
+				r: outRgb[0]
+				g: outRgb[1]
+				b: outRgb[2]
+				hex: hex
+			}))
+		}
 		.None => .Ok(.None)
 	}
 }
@@ -330,6 +385,7 @@ pub fun Beep() -> Unit ! DialogError {
 		.Some(f) => f
 		.None => return .Err(DialogError.SymbolNotFound("loaded tinyfiledialogs library does not export tinyfd_beep"))
 	}
+	// SAFETY: beepFn was resolved from tinyfiledialogs with matching C ABI and takes no arguments.
 	unsafe beepFn.Call()
 	.Ok(.())
 }

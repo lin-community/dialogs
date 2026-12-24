@@ -1,6 +1,6 @@
 [package]
 name = "dialogs"
-version = "0.1.4"
+version = "0.1.5"
 lin = ">=0.21.0"
 entry = "src"
 description = "Cross-platform native file dialogs, message boxes, desktop notifications, and system tray bindings for Lin via dynload."
