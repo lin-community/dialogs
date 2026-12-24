@@ -1,0 +1,152 @@
+# Lin Programming Language — LLM Reference (lin 0.21.0)
+
+> Auto-generated directly from the compiler's embedded prelude SSOT and source ASTs (`lin doc --format llms`).
+
+## Syntax & Anti-Hallucination Quick Reference
+- **Declarations**: `fun Name(a: I64, b: String) -> I64 { ... }`, `let x = 1` (immutable), `var y = 2` (mutable), `const N = 10`. Visibility: `pub`, `internal`, or private by default. No `fn`, `mut`, `:=`, or mandatory semicolons.
+- **Methods & Traits**: `def Point { pub fun Len(self) -> F64 { ... }; pub fun Move(var self, dx: F64) { ... } }` and `def Point: ToString { ... }` (use `def`, NOT `impl`).
+- **Types & Generics**: `I8/I16/I32/I64/I128/ISize`, `U8/U16/U32/U64/U128/USize`, `F16/F32/F64`, `Bool`, `Char`, `String`, `Unit` (`F16`/`I128`/`U128` are non-FFI-safe across `@Extern`/`@Export`). Generics use brackets: `List[T]`, `Map[K, V]`, `Set[T]`, `?T` (`Option[T]`), `T ! E` (`Result[T, E]`), `^T` (heap ref), `*T` (unsafe raw ptr).
+- **Literals & Strings**: list `[1, 2]`, map `["k": 1]`, empty map `[:]`, struct `Point{ x: 1; y: 2 }` (separate inline fields with `;` or newlines, NOT `,`), byte literal `b'a'`, string interpolation `"hi ${name}"`, multiline indent-stripped `"""..."""` (content begins on next line), and raw strings `#"no "escape""#` / `#"""..."""#`.
+- **Control Flow**: `if cond { ... } else { ... }`, `if let .Some(v) = opt { ... }`, `for x in xs { ... }`, `for cond { ... }` (NO `while` keyword), `match v { .Ok(x) => x; .Err(e) => ... }`, `defer { ... }`.
+- **Error Handling**: `Result[T, E]` is written `T ! E` with `.Ok(v)` / `.Err(e)`. Propagate errors with prefix `try expr` (NOT postfix `?`). Coalesce `?T` with `opt ?? fallback`.
+- **Concurrency**: `let tk = spawn { ... }; tk.Join()`, `Channel[T].New(cap)` (`ch <- v`, `<-ch`), `Mutex[T].New(init)` (`.With[R]((st) => ...)` / `.Get()` / `.Set(v)`).
+- **Attributes & Testing**: `@Test fun TestFoo(t: ^testing.Test)`, `@Bench fun BenchFoo(b: ^testing.Bench)`, `@Derive(.Ord, .ToString)`, `@When(BuildTarget.OS == .Windows)`, `@file:When(...)`, `@Embed("file")`, `@Extern("sym", abi: "c")`.
+- **Machine-Readable CLI**: `lin check --format json`, `lin build --format json`, `lin test --format json`, `lin inspect --format json`, `lin targets --format json`, `lin doc --format llms`, `lin mcp`.
+
+## Module `src`
+High-level native file dialogs, folder chooser, message boxes, input boxes, and desktop notifications.
+- `pub fun OpenFile(opts: OpenFileOptions) -> Result[Option[String],DialogError]` — Opens a native single-file chooser dialog.
+- `pub fun OpenFiles(opts: OpenFileOptions) -> Result[List[String],DialogError]` — Opens a native multi-file chooser dialog.
+- `pub fun SaveFile(opts: SaveFileOptions) -> Result[Option[String],DialogError]` — Opens a native save-file destination dialog.
+- `pub fun SelectFolder(opts: FolderOptions) -> Result[Option[String],DialogError]` — Opens a native directory picker dialog.
+- `pub fun MessageBox(opts: MessageBoxOptions) -> Result[DialogButton,DialogError]` — Displays a native modal message box and returns the clicked `DialogButton`.
+- `pub fun Notify(opts: NotifyOptions) -> Result[Unit,DialogError]` — Posts a native desktop notification banner/toast.
+- `pub fun InputBox(opts: InputBoxOptions) -> Result[Option[String],DialogError]` — Opens a native single-line input or masked password dialog.
+- `pub fun ColorChooser(opts: ColorChooserOptions) -> Result[Option[ColorRgb],DialogError]` — Opens a native color picker dialog.
+- `pub fun Beep() -> Result[Unit,DialogError]` — Emits a native system alert beep.
+- `pub enum DialogErrorKind { LibraryNotFound SymbolNotFound InvalidArgument InvalidFilter InvalidMenu BackendFailed UnsupportedPlatform TrayNotInitialized }` — Classification of dialog and system tray failures.
+- `pub fun DialogErrorKind.ToString(self) -> String`
+- `pub struct DialogError { pub kind: DialogErrorKind pub message: String }` — Structured error returned by `dialogs` functions and methods.
+- `pub fun DialogError.New(kind: DialogErrorKind, message: String) -> DialogError` — Creates a new `DialogError` with `kind` and `message`.
+- `pub fun DialogError.LibraryNotFound(message: String) -> DialogError`
+- `pub fun DialogError.SymbolNotFound(message: String) -> DialogError`
+- `pub fun DialogError.InvalidArgument(message: String) -> DialogError`
+- `pub fun DialogError.InvalidFilter(message: String) -> DialogError`
+- `pub fun DialogError.InvalidMenu(message: String) -> DialogError`
+- `pub fun DialogError.BackendFailed(message: String) -> DialogError`
+- `pub fun DialogError.UnsupportedPlatform(message: String) -> DialogError`
+- `pub fun DialogError.TrayNotInitialized(message: String) -> DialogError`
+- `pub fun DialogError.ToString(self) -> String`
+- `pub fun TrimAscii(s: String) -> String` — Trims leading and trailing ASCII whitespace from `s`.
+- `pub fun HasNulByte(s: String) -> Bool` — Returns `true` if `s` contains an embedded NUL byte (`0x00`).
+- `pub fun ToLowerAscii(s: String) -> String` — Lowercases ASCII letters in `s`.
+- `pub fun NormalizeExtension(ext: String) -> String` — Normalizes a file extension (e.g., `" *.PNG "` -> `"png"`, `".tar.gz"` -> `"tar.gz"`).
+- `pub fun IsSafeExtension(ext: String) -> Bool` — Checks whether a normalized extension contains only safe characters (`a-z`, `0-9`, `.`, `-`, `_`, `+`, or `"*"`).
+- `pub fun FormatFilterPatterns(filters: List[FileFilter]) -> List[String]` — Flattens and deduplicates all glob patterns (`*.ext`) across `filters` for `tinyfiledialogs`.
+- `pub fun FormatFilterDescription(filters: List[FileFilter], explicitDescription: String) -> String` — Builds a human-readable filter description (e.g., `"Images (*.png, *.jpg)"`).
+- `pub fun SerializeNfdFilters(filters: List[FileFilter]) -> String` — Serializes `filters` into NFD-compatible semicolon/comma syntax (e.g., `"png,jpg;pdf"`).
+- `pub fun NormalizePath(path: String, osName: String) -> String` — Normalizes path separators for `osName` (`"windows"` -> `\\`, otherwise `/`) and collapses duplicate separators.
+- `pub fun JoinDefaultPath(dir: String, fileName: String, osName: String) -> String` — Joins an optional directory path and default file name for `osName`.
+- `pub fun SplitMultiPaths(raw: String) -> List[String]` — Splits pipe-delimited multi-select paths returned by `tinyfd_openFileDialog(..., allowMultiple = 1)`.
+- `pub fun EscapeCString(s: String) -> String` — Escapes control characters, backslashes, and quotes for safe C-string representation and strips NUL bytes.
+- `pub fun SanitizeDialogText(s: String) -> String` — Sanitizes dialog titles and messages by stripping NUL bytes and replacing shell-unsafe quotes/backticks
+- `pub fun ResolveDialogLibraryCandidates(overridePath: String, envPath: String, osName: String) -> List[String]` — Returns the ordered list of candidate shared library names/paths for `tinyfiledialogs`.
+- `pub fun ResolveTrayLibraryCandidates(overridePath: String, envPath: String, osName: String) -> List[String]` — Returns the ordered list of candidate shared library names/paths for `libtray`.
+- `pub fun SelectBackendName(osName: String, dialogLibAvailable: Bool, trayLibAvailable: Bool) -> String` — Selects a human-readable backend descriptor for diagnostics and runtime capability reporting.
+- `pub fun HostOsName() -> String` — Returns the normalized host OS identifier (`"windows"`, `"macos"`, or `"linux"`).
+- `pub fun CandidateDialogLibraryPaths(overridePath: String) -> List[String]` — Returns candidate `tinyfiledialogs` shared library paths for the current host,
+- `pub fun CandidateTrayLibraryPaths(overridePath: String) -> List[String]` — Returns candidate `libtray` shared library paths for the current host,
+- `pub fun LoadDialogLibraryFrom(path: String) -> Result[Unit,DialogError]` — Explicitly loads the `tinyfiledialogs` shared library from `path` and caches it as the active dialog backend.
+- `pub fun IsDialogLibraryAvailable() -> Bool` — Returns `true` if a usable `tinyfiledialogs` shared library is available on this machine.
+- `pub fun LoadedDialogLibraryPath() -> String` — Returns the loaded `tinyfiledialogs` shared library path, or `""` if none is loaded.
+- `pub fun LoadTrayLibraryFrom(path: String) -> Result[Unit,DialogError]` — Explicitly loads the `libtray` shared library from `path` and caches it as the active tray backend.
+- `pub fun IsTrayLibraryAvailable() -> Bool` — Returns `true` if a usable `libtray` shared library is available on this machine.
+- `pub fun LoadedTrayLibraryPath() -> String` — Returns the loaded `libtray` shared library path, or `""` if none is loaded.
+- `pub fun RuntimeBackendInfo() -> String` — Returns a summary of the current host platform and dynamic backend availability.
+- `pub struct CTrayMenu { pub text: Option[*U8] pub disabled: ffi.CInt pub checked: ffi.CInt pub cb: Option[*ffi.CVoid] pub context: Option[*ffi.CVoid] pub submenu: Option[*CTrayMenu] }` — C ABI layout matching `struct tray_menu` in `tray.h`.
+- `pub struct CTray { pub icon: Option[*U8] pub menu: Option[*CTrayMenu] }` — C ABI layout matching `struct tray_menu` in `tray.h`.
+- `pub struct TrayMenuItem { pub id: String pub label: String pub disabled: Bool pub checked: Bool pub isSeparator: Bool pub children: List[TrayMenuItem] }` — Declarative entry in a system tray popup menu (regular item, checkbox, submenu, or separator).
+- `pub fun TrayMenuItem.Item(id: String, label: String) -> TrayMenuItem` — Creates a standard clickable tray menu item.
+- `pub fun TrayMenuItem.Checkbox(id: String, label: String, checked: Bool) -> TrayMenuItem` — Creates a checkable tray menu item with initial `checked` state.
+- `pub fun TrayMenuItem.Submenu(id: String, label: String, children: List[TrayMenuItem]) -> TrayMenuItem` — Creates a submenu item containing `children`.
+- `pub fun TrayMenuItem.Separator() -> TrayMenuItem` — Creates a visual horizontal divider (`"-"` in `libtray`).
+- `pub fun TrayMenuItem.WithDisabled(self, disabled: Bool) -> TrayMenuItem`
+- `pub fun TrayMenuItem.WithChecked(self, checked: Bool) -> TrayMenuItem`
+- `pub struct TrayConfig { pub iconPath: String pub tooltip: String pub title: String pub menu: List[TrayMenuItem] }` — Declarative configuration for a system tray icon and its context menu tree.
+- `pub fun TrayConfig.New(iconPath: String) -> TrayConfig` — Creates a new `TrayConfig` referencing `iconPath`.
+- `pub fun TrayConfig.WithTooltip(self, tooltip: String) -> TrayConfig`
+- `pub fun TrayConfig.WithTitle(self, title: String) -> TrayConfig`
+- `pub fun TrayConfig.AddItem(self, item: TrayMenuItem) -> TrayConfig`
+- `pub fun TrayConfig.WithMenu(self, items: List[TrayMenuItem]) -> TrayConfig`
+- `pub fun TrayConfig.Validate(self) -> Result[Unit,DialogError]` — Validates icon path, strings, nesting depth, labels, and menu item ID uniqueness.
+- `pub fun TrayConfig.FindItem(self, id: String) -> Option[TrayMenuItem]` — Finds a non-separator menu item by `id` anywhere in the menu tree.
+- `pub fun TrayConfig.FlattenItemIds(self) -> List[String]` — Returns all non-separator item IDs in depth-first traversal order.
+- `pub struct TrayIcon { /* private fields */ }` — System tray icon controller combining a validated pure model with an optional `libtray` FFI bridge.
+- `pub fun TrayIcon.Create(config: TrayConfig) -> Result[TrayIcon,DialogError]` — Validates `config` and constructs a `TrayIcon` handle without opening any native UI yet.
+- `pub fun TrayIcon.Config(self) -> TrayConfig` — Returns the current `TrayConfig` snapshot.
+- `pub fun TrayIcon.IsNativeActive(self) -> Bool` — Returns `true` if `InitNative()` succeeded and the tray has not been exited.
+- `pub fun TrayIcon.SetTooltip(var self, tooltip: String) -> Result[Unit,DialogError]` — Updates the tray tooltip text in the model.
+- `pub fun TrayIcon.SetIcon(var self, iconPath: String) -> Result[Unit,DialogError]` — Updates the tray icon path in the model.
+- `pub fun TrayIcon.SetChecked(var self, id: String, checked: Bool) -> Bool` — Toggles the `checked` state of menu item `id`, returning `true` if found.
+- `pub fun TrayIcon.SetDisabled(var self, id: String, disabled: Bool) -> Bool` — Toggles the `disabled` state of menu item `id`, returning `true` if found.
+- `pub fun TrayIcon.InitNative(var self) -> Result[Unit,DialogError]` — Dynamically loads `libtray` and initializes the native OS tray icon.
+- `pub fun TrayIcon.Update(var self) -> Result[Unit,DialogError]` — Pushes the current `TrayConfig` (icon + menu state) to the active native tray.
+- `pub fun TrayIcon.Loop(var self, blocking: Bool) -> Result[Bool,DialogError]` — Runs one iteration of the native tray event loop (`blocking = false` for non-blocking poll).
+- `pub fun TrayIcon.Exit(var self)` — Tears down the native tray icon (if active) and frees all marshaled C buffers.
+- `pub struct FileFilter { pub name: String pub extensions: List[String] }` — Named file extension filter (e.g., `"Images"` with `["png", "jpg"]`).
+- `pub fun FileFilter.New(name: String, extensions: List[String]) -> FileFilter` — Creates a `FileFilter`, normalizing each extension (stripping leading `*.` / `.` and lowercasing ASCII).
+- `pub fun FileFilter.Patterns(self) -> List[String]` — Returns glob patterns (`"*.ext"`) for this filter.
+- `pub fun FileFilter.Validate(self) -> Result[Unit,DialogError]` — Validates that the filter has a non-empty name and at least one safe extension.
+- `pub struct OpenFileOptions { pub title: String pub defaultPath: String pub filters: List[FileFilter] pub filterDescription: String pub allowMultiple: Bool }` — Options for opening one or multiple files via a native file chooser.
+- `pub fun OpenFileOptions.New() -> OpenFileOptions` — Creates default `OpenFileOptions`.
+- `pub fun OpenFileOptions.WithTitle(self, title: String) -> OpenFileOptions`
+- `pub fun OpenFileOptions.WithDefaultPath(self, path: String) -> OpenFileOptions`
+- `pub fun OpenFileOptions.AddFilter(self, filter: FileFilter) -> OpenFileOptions`
+- `pub fun OpenFileOptions.WithFilterDescription(self, description: String) -> OpenFileOptions`
+- `pub fun OpenFileOptions.WithAllowMultiple(self, allow: Bool) -> OpenFileOptions`
+- `pub fun OpenFileOptions.Validate(self) -> Result[Unit,DialogError]` — Validates options and every attached `FileFilter`.
+- `pub struct SaveFileOptions { pub title: String pub defaultPath: String pub defaultFileName: String pub filters: List[FileFilter] pub filterDescription: String }` — Options for choosing a save destination path via a native save dialog.
+- `pub fun SaveFileOptions.New() -> SaveFileOptions` — Creates default `SaveFileOptions`.
+- `pub fun SaveFileOptions.WithTitle(self, title: String) -> SaveFileOptions`
+- `pub fun SaveFileOptions.WithDefaultPath(self, path: String) -> SaveFileOptions`
+- `pub fun SaveFileOptions.WithDefaultFileName(self, fileName: String) -> SaveFileOptions`
+- `pub fun SaveFileOptions.AddFilter(self, filter: FileFilter) -> SaveFileOptions`
+- `pub fun SaveFileOptions.WithFilterDescription(self, description: String) -> SaveFileOptions`
+- `pub fun SaveFileOptions.ResolvedDefaultPath(self, osName: String) -> String` — Combines `defaultPath` and `defaultFileName` normalized for `osName`.
+- `pub fun SaveFileOptions.Validate(self) -> Result[Unit,DialogError]` — Validates options and every attached `FileFilter`.
+- `pub struct FolderOptions { pub title: String pub defaultPath: String }` — Options for choosing a directory via a native folder picker.
+- `pub fun FolderOptions.New() -> FolderOptions` — Creates default `FolderOptions`.
+- `pub fun FolderOptions.WithTitle(self, title: String) -> FolderOptions`
+- `pub fun FolderOptions.WithDefaultPath(self, path: String) -> FolderOptions`
+- `pub fun FolderOptions.Validate(self) -> Result[Unit,DialogError]` — Validates folder dialog options.
+- `pub enum MessageBoxKind { Info Warning Error Question }` — Icon and severity classification for message boxes and desktop notifications.
+- `pub fun MessageBoxKind.ToTinyfdIcon(self) -> String` — Returns the `tinyfiledialogs` icon identifier (`"info"`, `"warning"`, `"error"`, or `"question"`).
+- `pub fun MessageBoxKind.ToNotifyIcon(self) -> String` — Returns the `tinyfd_notifyPopup` icon identifier (`"info"`, `"warning"`, or `"error"`).
+- `pub fun MessageBoxKind.ToString(self) -> String`
+- `pub enum MessageButtons { Ok OkCancel YesNo YesNoCancel }` — Button set displayed by a native message box.
+- `pub fun MessageButtons.ToTinyfdType(self) -> String` — Returns the `tinyfiledialogs` dialog type string.
+- `pub fun MessageButtons.ToString(self) -> String`
+- `pub enum DialogButton { Ok Cancel Yes No }` — Button clicked by the user to dismiss a native message box.
+- `pub fun DialogButton.FromTinyfdCode(buttons: MessageButtons, code: I32) -> DialogButton` — Maps a `tinyfd_messageBox` integer return code (`0`, `1`, `2`) back to `DialogButton`.
+- `pub fun DialogButton.ToString(self) -> String`
+- `pub struct MessageBoxOptions { pub title: String pub message: String pub kind: MessageBoxKind pub buttons: MessageButtons pub defaultButton: I32 }` — Options for displaying a native modal message box.
+- `pub fun MessageBoxOptions.New(title: String, message: String) -> MessageBoxOptions` — Creates a new `MessageBoxOptions` with `.Info` icon and `.Ok` button.
+- `pub fun MessageBoxOptions.WithKind(self, kind: MessageBoxKind) -> MessageBoxOptions`
+- `pub fun MessageBoxOptions.WithButtons(self, buttons: MessageButtons) -> MessageBoxOptions`
+- `pub fun MessageBoxOptions.WithDefaultButton(self, code: I32) -> MessageBoxOptions` — Sets the `tinyfd` default button index (`0` = cancel/no, `1` = ok/yes, `2` = no in yesnocancel).
+- `pub fun MessageBoxOptions.Validate(self) -> Result[Unit,DialogError]` — Validates message box options.
+- `pub struct NotifyOptions { pub title: String pub message: String pub kind: MessageBoxKind }` — Options for posting a native desktop notification banner/toast.
+- `pub fun NotifyOptions.New(title: String, message: String) -> NotifyOptions` — Creates a new desktop notification with `.Info` severity.
+- `pub fun NotifyOptions.WithKind(self, kind: MessageBoxKind) -> NotifyOptions`
+- `pub fun NotifyOptions.Validate(self) -> Result[Unit,DialogError]` — Validates desktop notification options.
+- `pub struct InputBoxOptions { pub title: String pub message: String pub defaultInput: String pub password: Bool }` — Options for a native single-line input or password prompt dialog.
+- `pub fun InputBoxOptions.New(title: String, message: String) -> InputBoxOptions` — Creates a new `InputBoxOptions`.
+- `pub fun InputBoxOptions.WithDefaultInput(self, value: String) -> InputBoxOptions`
+- `pub fun InputBoxOptions.WithPassword(self, masked: Bool) -> InputBoxOptions`
+- `pub fun InputBoxOptions.Validate(self) -> Result[Unit,DialogError]` — Validates input box options.
+- `pub struct ColorRgb { pub r: U8 pub g: U8 pub b: U8 pub hex: String }` — RGB color result returned by `ColorChooser`.
+- `pub struct ColorChooserOptions { pub title: String pub defaultHex: String }` — Options for a native color chooser dialog.
+- `pub fun ColorChooserOptions.New(title: String) -> ColorChooserOptions` — Creates a new `ColorChooserOptions` with default `#FFFFFF` initial color.
+- `pub fun ColorChooserOptions.WithDefaultHex(self, hex: String) -> ColorChooserOptions` — Sets the initial hex color in `#RRGGBB` format (for example `"#3366FF"`).
+- `pub fun ColorChooserOptions.Validate(self) -> Result[Unit,DialogError]` — Validates color chooser options.
+
