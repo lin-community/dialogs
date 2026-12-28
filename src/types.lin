@@ -24,7 +24,7 @@ def FileFilter {
 	/// Returns glob patterns (`"*.ext"`) for this filter.
 
 	pub fun Patterns(self) -> List[String] {
-		let out: List[String] = []
+		let out = List[String].WithCapacity(self.extensions.Len())
 		var i: I64 = 0
 		for i < self.extensions.Len() {
 			let ext = self.extensions[i]

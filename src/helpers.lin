@@ -43,14 +43,32 @@ pub fun HasNulByte(s: String) -> Bool {
 	false
 }
 
-/// Lowercases ASCII letters in `s`.
+/// Lowercases ASCII letters in `s` (zero allocations when already lowercase).
 pub fun ToLowerAscii(s: String) -> String {
-	let sb = StringBuilder.New()
+	let n = s.Len()
 	var i: I64 = 0
-	for i < s.Len() {
+	var firstUpper: I64 = -1
+	for i < n {
 		let b = s.ByteAt(i)
 		if b >= b'A' && b <= b'Z' {
-			sb.AppendByte((b as I64 + 32) as U8)
+			firstUpper = i
+			break
+		}
+		i += 1
+	}
+	if firstUpper < 0 {
+		return s
+	}
+	let sb = StringBuilder.WithCapacity(n)
+	let bs = s.Bytes()
+	if firstUpper > 0 {
+		sb.AppendSlice(bs[0..firstUpper])
+	}
+	i = firstUpper
+	for i < n {
+		let b = bs[i]
+		if b >= b'A' && b <= b'Z' {
+			sb.AppendByte(b + 32u8)
 		} else {
 			sb.AppendByte(b)
 		}
@@ -94,13 +112,23 @@ pub fun IsSafeExtension(ext: String) -> Bool {
 
 /// Flattens and deduplicates all glob patterns (`*.ext`) across `filters` for `tinyfiledialogs`.
 pub fun FormatFilterPatterns(filters: List[FileFilter]) -> List[String] {
-	let out: List[String] = []
+	var total: I64 = 0
+	var fi: I64 = 0
+	for fi < filters.Len() {
+		total += filters[fi].extensions.Len()
+		fi += 1
+	}
+	let out = List[String].WithCapacity(total)
 	var i: I64 = 0
 	for i < filters.Len() {
-		let pats = filters[i].Patterns()
+		let exts = filters[i].extensions
 		var j: I64 = 0
-		for j < pats.Len() {
-			AppendUniqueStr(out, pats[j])
+		for j < exts.Len() {
+			let ext = exts[j]
+			if ext.Len() > 0 {
+				let pat = if ext == "*" { "*.*" } else { "*." + ext }
+				AppendUniqueStr(out, pat)
+			}
 			j += 1
 		}
 		i += 1
@@ -117,7 +145,7 @@ pub fun FormatFilterDescription(filters: List[FileFilter], explicitDescription: 
 	if filters.Len() == 0 {
 		return ""
 	}
-	let sb = StringBuilder.New()
+	let sb = StringBuilder.WithCapacity(filters.Len() * 32)
 	var i: I64 = 0
 	for i < filters.Len() {
 		if i > 0 {
@@ -125,15 +153,21 @@ pub fun FormatFilterDescription(filters: List[FileFilter], explicitDescription: 
 		}
 		let f = filters[i]
 		sb.Append(f.name)
-		let pats = f.Patterns()
-		if pats.Len() > 0 {
+		let exts = f.extensions
+		if exts.Len() > 0 {
 			sb.Append(" (")
 			var j: I64 = 0
-			for j < pats.Len() {
+			for j < exts.Len() {
 				if j > 0 {
 					sb.Append(", ")
 				}
-				sb.Append(pats[j])
+				let ext = exts[j]
+				if ext == "*" {
+					sb.Append("*.*")
+				} else {
+					sb.Append("*.")
+					sb.Append(ext)
+				}
 				j += 1
 			}
 			sb.Append(")")
@@ -145,7 +179,7 @@ pub fun FormatFilterDescription(filters: List[FileFilter], explicitDescription: 
 
 /// Serializes `filters` into NFD-compatible semicolon/comma syntax (e.g., `"png,jpg;pdf"`).
 pub fun SerializeNfdFilters(filters: List[FileFilter]) -> String {
-	let sb = StringBuilder.New()
+	let sb = StringBuilder.WithCapacity(filters.Len() * 16)
 	var i: I64 = 0
 	var writtenGroups: I64 = 0
 	for i < filters.Len() {
@@ -178,7 +212,7 @@ pub fun NormalizePath(path: String, osName: String) -> String {
 	let isWin = osName == "windows"
 	let sep = if isWin { b'\\' } else { b'/' }
 
-	let sb = StringBuilder.New()
+	let sb = StringBuilder.WithCapacity(trimmed.Len())
 	var i: I64 = 0
 	var prevSep = false
 	for i < trimmed.Len() {
@@ -274,13 +308,31 @@ pub fun EscapeCString(s: String) -> String {
 }
 
 /// Sanitizes dialog titles and messages by stripping NUL bytes and replacing shell-unsafe quotes/backticks
-/// that `tinyfiledialogs` rejects on Unix zenity/osascript backends.
+/// that `tinyfiledialogs` rejects on Unix zenity/osascript backends (zero allocations when clean).
 pub fun SanitizeDialogText(s: String) -> String {
-	let sb = StringBuilder.New()
+	let bs = s.Bytes()
+	let n = bs.Len()
+	var firstBad: I64 = -1
 	var i: I64 = 0
-	for i < s.Len() {
-		let b = s.ByteAt(i)
-		if b == 0 as U8 {
+	for i < n {
+		let b = bs[i]
+		if b == 0u8 || b == b'"' || b == b'`' {
+			firstBad = i
+			break
+		}
+		i += 1
+	}
+	if firstBad < 0 {
+		return s
+	}
+	let sb = StringBuilder.WithCapacity(n)
+	if firstBad > 0 {
+		sb.AppendSlice(bs[0..firstBad])
+	}
+	i = firstBad
+	for i < n {
+		let b = bs[i]
+		if b == 0u8 {
 			// Skip NUL
 		} else if b == b'"' || b == b'`' {
 			sb.AppendByte(b'\'')
