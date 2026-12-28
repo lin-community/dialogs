@@ -1,7 +1,7 @@
 //! System tray menu tree model, validation, and `libtray` FFI bridge.
 
 import core.ffi
-import std.alloc
+import core.alloc
 import std.ffi as sffi
 
 const MAX_TRAY_MENU_DEPTH: I64 = 8
@@ -128,7 +128,9 @@ pub struct TrayConfig {
 fun HasSeenId(seen: List[String], id: String) -> Bool {
 	var i: I64 = 0
 	for i < seen.Len() {
-		if seen[i] == id { return true }
+		if seen[i] == id {
+			return true
+		}
 		i += 1
 	}
 	false
@@ -176,7 +178,9 @@ fun FindItemRecursive(items: List[TrayMenuItem], id: String) -> ?TrayMenuItem {
 	var i: I64 = 0
 	for i < items.Len() {
 		let it = items[i]
-		if !it.isSeparator && it.id == id { return .Some(it) }
+		if !it.isSeparator && it.id == id {
+			return .Some(it)
+		}
 		if it.children.Len() > 0 {
 			if let .Some(found) = FindItemRecursive(it.children, id) {
 				return .Some(found)
@@ -201,7 +205,13 @@ fun CollectIdsRecursive(items: List[TrayMenuItem], out: List[String]) {
 	}
 }
 
-fun UpdateItemFlagRecursive(items: List[TrayMenuItem], id: String, setChecked: Bool, checkedVal: Bool, disabledVal: Bool) -> Bool {
+fun UpdateItemFlagRecursive(
+	items: List[TrayMenuItem],
+	id: String,
+	setChecked: Bool,
+	checkedVal: Bool,
+	disabledVal: Bool,
+) -> Bool {
 	var i: I64 = 0
 	for i < items.Len() {
 		var it = items[i]
@@ -314,13 +324,25 @@ fun AllocCMenuArray(items: List[TrayMenuItem], allocs: List[*ffi.CVoid]) -> *CTr
 			.None => panic "tray menu label contains interior NUL byte"
 		}
 		allocs.Push(cText as *ffi.CVoid)
-		let subPtr: ?*CTrayMenu = if it.children.Len() > 0 { .Some(AllocCMenuArray(it.children, allocs)) } else { .None }
+		let subPtr: ?*CTrayMenu = if it.children.Len() > 0 {
+			.Some(AllocCMenuArray(it.children, allocs))
+		} else {
+			.None
+		}
 		// SAFETY: i < items.Len() < count, so arr[i] is within the allocated CTrayMenu buffer; cText and subPtr stay live in allocs.
 		unsafe {
 			arr[i] = CTrayMenu{
 				text: .Some(cText)
-				disabled: if it.disabled { 1 as ffi.CInt } else { 0 as ffi.CInt }
-				checked: if it.checked { 1 as ffi.CInt } else { 0 as ffi.CInt }
+				disabled: if it.disabled {
+					1 as ffi.CInt
+				} else {
+					0 as ffi.CInt
+				}
+				checked: if it.checked {
+					1 as ffi.CInt
+				} else {
+					0 as ffi.CInt
+				}
 				cb: .None
 				context: .None
 				submenu: subPtr

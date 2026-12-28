@@ -199,7 +199,8 @@ def SaveFileOptions {
 	/// Validates options and every attached `FileFilter`.
 
 	pub fun Validate(self) -> Unit ! DialogError {
-		if HasNulByte(self.title) || HasNulByte(self.defaultPath) || HasNulByte(self.defaultFileName) || HasNulByte(self.filterDescription) {
+		if HasNulByte(self.title) || HasNulByte(self.defaultPath) ||
+				HasNulByte(self.defaultFileName) || HasNulByte(self.filterDescription) {
 			return .Err(DialogError.InvalidArgument("save file options must not contain NUL bytes"))
 		}
 		if self.defaultFileName.Contains("/") || self.defaultFileName.Contains("\\") {
@@ -325,18 +326,10 @@ def DialogButton {
 		match buttons {
 			.Ok => .Ok
 			.OkCancel => {
-				if code == 1 {
-					.Ok
-				} else {
-					.Cancel
-				}
+				if code == 1 { .Ok } else { .Cancel }
 			}
 			.YesNo => {
-				if code == 1 {
-					.Yes
-				} else {
-					.No
-				}
+				if code == 1 { .Yes } else { .No }
 			}
 			.YesNoCancel => {
 				if code == 1 {
@@ -516,7 +509,7 @@ pub struct ColorChooserOptions {
 }
 
 fun IsHexDigit(b: U8) -> Bool {
-	b >= 48 as U8 && b <= 57 as U8 || b >= 65 as U8 && b <= 70 as U8 || b >= 97 as U8 && b <= 102 as U8
+	(b >= 48 as U8 && b <= 57 as U8) || (b >= 65 as U8 && b <= 70 as U8) || (b >= 97 as U8 && b <= 102 as U8)
 }
 
 def ColorChooserOptions {

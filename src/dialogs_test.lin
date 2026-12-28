@@ -68,13 +68,13 @@ fun TestFileFiltersAndSerialization(t: ^testing.Test) {
 fun TestPathNormalizationJoinAndMultiSplit(t: ^testing.Test) {
 	t.Equal(NormalizePath("/opt//demo///docs/", "macos"), "/opt/demo/docs")
 	t.Equal(NormalizePath("/", "linux"), "/")
-	t.Equal(NormalizePath("C:/Data//demo\\docs\\", "windows"), "C:\\Data\\demo\\docs")
+	t.Equal(NormalizePath(#"C:/Data//demo\docs\"#, "windows"), #"C:\Data\demo\docs"#)
 	t.Equal(NormalizePath("C:\\", "windows"), "C:\\")
-	t.Equal(NormalizePath("\\\\server\\share\\file.txt", "windows"), "\\\\server\\share\\file.txt")
+	t.Equal(NormalizePath(#"\\server\share\file.txt"#, "windows"), #"\\server\share\file.txt"#)
 
 	t.Equal(JoinDefaultPath("/tmp/export/", "report.csv", "macos"), "/tmp/export/report.csv")
 	t.Equal(JoinDefaultPath("/", "out.txt", "linux"), "/out.txt")
-	t.Equal(JoinDefaultPath("C:\\Data\\", "notes.md", "windows"), "C:\\Data\\notes.md")
+	t.Equal(JoinDefaultPath(#"C:\Data\"#, "notes.md", "windows"), #"C:\Data\notes.md"#)
 	t.Equal(JoinDefaultPath("", "only.txt", "linux"), "only.txt")
 
 	let parts = SplitMultiPaths("/a/one.txt|/b/two.txt||/c/three.txt")
@@ -87,8 +87,8 @@ fun TestPathNormalizationJoinAndMultiSplit(t: ^testing.Test) {
 
 @Test
 fun TestCStringEscapingAndSanitization(t: ^testing.Test) {
-	t.Equal(EscapeCString("hello \"world\"\nline2\t\\end"), "hello \\\"world\\\"\\nline2\\t\\\\end")
-	t.Equal(SanitizeDialogText("Say \"hi\" and `run`"), "Say 'hi' and 'run'")
+	t.Equal(EscapeCString("hello \"world\"\nline2\t\\end"), #"hello \"world\"\nline2\t\\end"#)
+	t.Equal(SanitizeDialogText(#"Say "hi" and `run`"#), "Say 'hi' and 'run'")
 
 	let sb = StringBuilder.New()
 	sb.Append("abc")
@@ -123,7 +123,11 @@ fun TestMessageBoxEnumsAndOptionsValidation(t: ^testing.Test) {
 	t.Equal(DialogButton.FromTinyfdCode(.YesNoCancel, 0).ToString(), "cancel")
 
 	// Valid options pass validation
-	let saveOpts = SaveFileOptions.New().WithTitle("Export").WithDefaultPath("/tmp").WithDefaultFileName("out.json").AddFilter(FileFilter.New("JSON", ["json"]))
+	let saveOpts = SaveFileOptions.New()
+		.WithTitle("Export")
+		.WithDefaultPath("/tmp")
+		.WithDefaultFileName("out.json")
+		.AddFilter(FileFilter.New("JSON", ["json"]))
 	match saveOpts.Validate() {
 		.Ok(_) => t.Assert(true)
 		.Err(_) => t.Assert(false)
@@ -172,8 +176,17 @@ fun TestMessageBoxEnumsAndOptionsValidation(t: ^testing.Test) {
 
 @Test
 fun TestTrayMenuTreeValidationAndState(t: ^testing.Test) {
-	let subItems: List[TrayMenuItem] = [TrayMenuItem.Checkbox("autostart", "Start on login", true), TrayMenuItem.Item("logs", "Open Logs").WithDisabled(true)]
-	let cfg = TrayConfig.New("/opt/app/icon.png").WithTooltip("Lin Companion").WithTitle("Lin").AddItem(TrayMenuItem.Item("open", "Open Window")).AddItem(TrayMenuItem.Submenu("prefs", "Preferences", subItems)).AddItem(TrayMenuItem.Separator()).AddItem(TrayMenuItem.Item("quit", "Quit"))
+	let subItems: List[TrayMenuItem] = [
+		TrayMenuItem.Checkbox("autostart", "Start on login", true),
+		TrayMenuItem.Item("logs", "Open Logs").WithDisabled(true),
+	]
+	let cfg = TrayConfig.New("/opt/app/icon.png")
+		.WithTooltip("Lin Companion")
+		.WithTitle("Lin")
+		.AddItem(TrayMenuItem.Item("open", "Open Window"))
+		.AddItem(TrayMenuItem.Submenu("prefs", "Preferences", subItems))
+		.AddItem(TrayMenuItem.Separator())
+		.AddItem(TrayMenuItem.Item("quit", "Quit"))
 
 	match cfg.Validate() {
 		.Ok(_) => t.Assert(true)
@@ -236,7 +249,9 @@ fun TestTrayMenuTreeValidationAndState(t: ^testing.Test) {
 	}
 
 	// Duplicate ID across submenu is rejected
-	let dupCfg = TrayConfig.New("icon.png").AddItem(TrayMenuItem.Item("dup", "Top")).AddItem(TrayMenuItem.Submenu("sub", "Sub", [TrayMenuItem.Item("dup", "Nested")]))
+	let dupCfg = TrayConfig.New("icon.png")
+		.AddItem(TrayMenuItem.Item("dup", "Top"))
+		.AddItem(TrayMenuItem.Submenu("sub", "Sub", [TrayMenuItem.Item("dup", "Nested")]))
 	let dupRes = TrayIcon.Create(dupCfg)
 	match dupRes {
 		.Ok(_) => t.Assert(false)
@@ -289,7 +304,10 @@ fun TestCAbiMarshalingAndBufferCleanup(t: ^testing.Test) {
 	FreeCPatterns(cPats)
 
 	// Exercise native CTray + nested CTrayMenu marshaling & cleanup headlessly
-	let cfg = TrayConfig.New("/app/icon.png").AddItem(TrayMenuItem.Item("show", "Show")).AddItem(TrayMenuItem.Submenu("more", "More", [TrayMenuItem.Checkbox("flag", "Enabled", true)])).AddItem(TrayMenuItem.Separator())
+	let cfg = TrayConfig.New("/app/icon.png")
+		.AddItem(TrayMenuItem.Item("show", "Show"))
+		.AddItem(TrayMenuItem.Submenu("more", "More", [TrayMenuItem.Checkbox("flag", "Enabled", true)]))
+		.AddItem(TrayMenuItem.Separator())
 	let buf = BuildNativeTrayBuffer(cfg)
 	// SAFETY: buf holds valid NUL-terminated strings and a sentinel-terminated menu array freed after this block.
 	unsafe {

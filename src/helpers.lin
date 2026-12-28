@@ -1,10 +1,14 @@
 //! Pure helpers for filter serialization, path normalization, C-string escaping, and backend selection.
 
 fun AppendUniqueStr(list: List[String], item: String) {
-	if item.Len() == 0 { return }
+	if item.Len() == 0 {
+		return
+	}
 	var i: I64 = 0
 	for i < list.Len() {
-		if list[i] == item { return }
+		if list[i] == item {
+			return
+		}
 		i += 1
 	}
 	list.Push(item)
@@ -31,7 +35,9 @@ pub fun TrimAscii(s: String) -> String {
 pub fun HasNulByte(s: String) -> Bool {
 	var i: I64 = 0
 	for i < s.Len() {
-		if s.ByteAt(i) == 0 as U8 { return true }
+		if s.ByteAt(i) == 0 as U8 {
+			return true
+		}
 		i += 1
 	}
 	false
@@ -67,13 +73,20 @@ pub fun NormalizeExtension(ext: String) -> String {
 
 /// Checks whether a normalized extension contains only safe characters (`a-z`, `0-9`, `.`, `-`, `_`, `+`, or `"*"`).
 pub fun IsSafeExtension(ext: String) -> Bool {
-	if ext.Len() == 0 { return false }
-	if ext == "*" { return true }
+	if ext.Len() == 0 {
+		return false
+	}
+	if ext == "*" {
+		return true
+	}
 	var i: I64 = 0
 	for i < ext.Len() {
 		let b = ext.ByteAt(i)
-		let ok = b >= b'a' && b <= b'z' || b >= b'0' && b <= b'9' || b == b'.' || b == b'-' || b == b'_' || b == b'+'
-		if !ok { return false }
+		let ok = (b >= b'a' && b <= b'z') || (b >= b'0' && b <= b'9') || b == b'.' || b == b'-' ||
+			b == b'_' || b == b'+'
+		if !ok {
+			return false
+		}
 		i += 1
 	}
 	true
@@ -98,8 +111,12 @@ pub fun FormatFilterPatterns(filters: List[FileFilter]) -> List[String] {
 /// Builds a human-readable filter description (e.g., `"Images (*.png, *.jpg)"`).
 pub fun FormatFilterDescription(filters: List[FileFilter], explicitDescription: String) -> String {
 	let trimmed = TrimAscii(explicitDescription)
-	if trimmed.Len() > 0 { return trimmed }
-	if filters.Len() == 0 { return "" }
+	if trimmed.Len() > 0 {
+		return trimmed
+	}
+	if filters.Len() == 0 {
+		return ""
+	}
 	let sb = StringBuilder.New()
 	var i: I64 = 0
 	for i < filters.Len() {
@@ -155,7 +172,9 @@ pub fun SerializeNfdFilters(filters: List[FileFilter]) -> String {
 /// Normalizes path separators for `osName` (`"windows"` -> `\\`, otherwise `/`) and collapses duplicate separators.
 pub fun NormalizePath(path: String, osName: String) -> String {
 	let trimmed = TrimAscii(path)
-	if trimmed.Len() == 0 { return "" }
+	if trimmed.Len() == 0 {
+		return ""
+	}
 	let isWin = osName == "windows"
 	let sep = if isWin { b'\\' } else { b'/' }
 
@@ -182,7 +201,9 @@ pub fun NormalizePath(path: String, osName: String) -> String {
 	var out = sb.Build()
 	// Strip trailing separator unless root ("/" or "C:\")
 	for out.Len() > 1 && out.ByteAt(out.Len() - 1) == sep {
-		if isWin && out.Len() == 3 && out.ByteAt(1) == b':' { break }
+		if isWin && out.Len() == 3 && out.ByteAt(1) == b':' {
+			break
+		}
 		out = out.Slice(0, out.Len() - 1)
 	}
 	out
@@ -192,17 +213,25 @@ pub fun NormalizePath(path: String, osName: String) -> String {
 pub fun JoinDefaultPath(dir: String, fileName: String, osName: String) -> String {
 	let normDir = NormalizePath(dir, osName)
 	let cleanFile = TrimAscii(fileName)
-	if normDir.Len() == 0 { return cleanFile }
-	if cleanFile.Len() == 0 { return normDir }
+	if normDir.Len() == 0 {
+		return cleanFile
+	}
+	if cleanFile.Len() == 0 {
+		return normDir
+	}
 	let sep = if osName == "windows" { "\\" } else { "/" }
-	if normDir.EndsWith(sep) { return normDir + cleanFile }
+	if normDir.EndsWith(sep) {
+		return normDir + cleanFile
+	}
 	normDir + sep + cleanFile
 }
 
 /// Splits pipe-delimited multi-select paths returned by `tinyfd_openFileDialog(..., allowMultiple = 1)`.
 pub fun SplitMultiPaths(raw: String) -> List[String] {
 	let out: List[String] = []
-	if raw.Len() == 0 { return out }
+	if raw.Len() == 0 {
+		return out
+	}
 	var start: I64 = 0
 	var i: I64 = 0
 	for i <= raw.Len() {
@@ -227,9 +256,9 @@ pub fun EscapeCString(s: String) -> String {
 		if b == 0 as U8 {
 			// Strip embedded NUL bytes
 		} else if b == b'\\' {
-			sb.Append("\\\\")
+			sb.Append(#"\\"#)
 		} else if b == b'"' {
-			sb.Append("\\\"")
+			sb.Append(#"\""#)
 		} else if b == b'\n' {
 			sb.Append("\\n")
 		} else if b == b'\r' {
@@ -348,7 +377,11 @@ pub fun SelectBackendName(osName: String, dialogLibAvailable: Bool, trayLibAvail
 	} else {
 		"unsupported"
 	}
-	let dStatus = if dialogLibAvailable { "tinyfiledialogs" } else { "none" }
+	let dStatus = if dialogLibAvailable {
+		"tinyfiledialogs"
+	} else {
+		"none"
+	}
 	let tStatus = if trayLibAvailable { "libtray" } else { "none" }
 	platform + " (dialogs=" + dStatus + ", tray=" + tStatus + ")"
 }

@@ -1,7 +1,7 @@
 //! High-level native file dialogs, folder chooser, message boxes, input boxes, and desktop notifications.
 
 import core.ffi
-import std.alloc
+import core.alloc
 import std.ffi as sffi
 
 fun ToCStringOrErr(s: String) -> *U8 ! DialogError {
@@ -19,7 +19,9 @@ struct CPatternArray {
 
 fun AllocCPatterns(patterns: List[String]) -> CPatternArray {
 	let n = patterns.Len()
-	if n == 0 { return CPatternArray{ ptr: .None; count: 0; cStrings: [] } }
+	if n == 0 {
+		return CPatternArray{ ptr: .None; count: 0; cStrings: [] }
+	}
 	// SAFETY: n > 0, so allocates space for n C string pointers freed later by FreeCPatterns.
 	let raw = (unsafe alloc.Alloc[U8](n * SizeOf[USize]())) as *ffi.CVoid
 	let slots = raw as *USize
@@ -82,7 +84,11 @@ pub fun OpenFile(opts: OpenFileOptions) -> ?String ! DialogError {
 		FreeCPatterns(cPats)
 	}
 
-	let cDescOpt: ?*U8 = if desc.Len() > 0 { sffi.ToCString(desc) } else { .None }
+	let cDescOpt: ?*U8 = if desc.Len() > 0 {
+		sffi.ToCString(desc)
+	} else {
+		.None
+	}
 	defer {
 		if let .Some(p) = cDescOpt {
 			// SAFETY: p was allocated by sffi.ToCString and is freed once on scope exit.
@@ -130,7 +136,11 @@ pub fun OpenFiles(opts: OpenFileOptions) -> List[String] ! DialogError {
 		FreeCPatterns(cPats)
 	}
 
-	let cDescOpt: ?*U8 = if desc.Len() > 0 { sffi.ToCString(desc) } else { .None }
+	let cDescOpt: ?*U8 = if desc.Len() > 0 {
+		sffi.ToCString(desc)
+	} else {
+		.None
+	}
 	defer {
 		if let .Some(p) = cDescOpt {
 			// SAFETY: p was allocated by sffi.ToCString and is freed once on scope exit.
@@ -179,7 +189,11 @@ pub fun SaveFile(opts: SaveFileOptions) -> ?String ! DialogError {
 		FreeCPatterns(cPats)
 	}
 
-	let cDescOpt: ?*U8 = if desc.Len() > 0 { sffi.ToCString(desc) } else { .None }
+	let cDescOpt: ?*U8 = if desc.Len() > 0 {
+		sffi.ToCString(desc)
+	} else {
+		.None
+	}
 	defer {
 		if let .Some(p) = cDescOpt {
 			// SAFETY: p was allocated by sffi.ToCString and is freed once on scope exit.
@@ -317,7 +331,11 @@ pub fun InputBox(opts: InputBoxOptions) -> ?String ! DialogError {
 	}
 
 	// In tinyfiledialogs, NULL defaultInput triggers masked password input.
-	let cDefOpt: ?*U8 = if opts.password { .None } else { sffi.ToCString(SanitizeDialogText(opts.defaultInput)) }
+	let cDefOpt: ?*U8 = if opts.password {
+		.None
+	} else {
+		sffi.ToCString(SanitizeDialogText(opts.defaultInput))
+	}
 	defer {
 		if let .Some(p) = cDefOpt {
 			// SAFETY: p was allocated by sffi.ToCString and is freed once on scope exit.
@@ -352,7 +370,11 @@ pub fun ColorChooser(opts: ColorChooserOptions) -> ?ColorRgb ! DialogError {
 		// SAFETY: cTitle was allocated by sffi.ToCString and is freed once on scope exit.
 		unsafe alloc.Free(cTitle as *ffi.CVoid)
 	}
-	let cHexOpt: ?*U8 = if opts.defaultHex.Len() > 0 { sffi.ToCString(opts.defaultHex) } else { .None }
+	let cHexOpt: ?*U8 = if opts.defaultHex.Len() > 0 {
+		sffi.ToCString(opts.defaultHex)
+	} else {
+		.None
+	}
 	defer {
 		if let .Some(p) = cHexOpt {
 			// SAFETY: p was allocated by sffi.ToCString and is freed once on scope exit.
