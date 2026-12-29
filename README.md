@@ -1,20 +1,41 @@
 # dialogs
 
-Cross-platform native file dialogs, message boxes, desktop notifications, and system tray bindings for Lin via [`dynload`](https://github.com/lin-community/dynload)-backed dynamic shared-library loading.
+English | [简体中文](README.zh-CN.md)
+
+Cross-platform native file dialogs, message boxes, desktop notifications, and system tray bindings for [Lin](https://github.com/linlang-dev/lin) (`>= 0.22.0`), combining [`dynload`](https://github.com/lin-community/dynload)-backed dynamic shared libraries (`tinyfiledialogs` + `tray`) with zero-DLL native OS fallback backends and a testable `DialogBackend` DIP trait.
+
+> **Note:** This is an `(ffi)` package (`lin.toml` omits `pure`). All core validation, escaping, mock dispatch, and native fallback formatting tests run headlessly in CI.
+
+## Requirements
+
+- **Lin**: `>= 0.22.0`
+- **Dependency**: `"lin-community/dynload" = ">=0.1.2"`
+
+## Installation
+
+```toml
+[dependencies]
+"lin-community/dialogs" = "0.1.6"
+```
 
 ## Features
 
 - **Native File & Folder Dialogs**: `OpenFile`, `OpenFiles`, `SaveFile`, `SelectFolder` with structured `FileFilter` normalization and multi-select parsing.
-- **Message Boxes, Input Boxes & Desktop Notifications**: `MessageBox` (`Info`, `Warning`, `Error`, `Question`; `Ok`, `OkCancel`, `YesNo`, `YesNoCancel`), `InputBox`, and `Notify`.
-- **System Tray Model & FFI Bridge**: `TrayMenuItem` (items, checkboxes, submenus, separators), `TrayConfig` tree validation, and `TrayIcon` native lifecycle (`InitNative`, `Loop`, `Update`, `Exit`).
-- **Safe Dynamic Runtime Loading (No Compile-Time Native Link Required)**: As of `0.1.3`, loads optional native shared libraries lazily via `dynload` (`SafeRegistry` + `ResolveCandidates`)—preserving active backends across failed reloads, retiring replaced handles safely, avoiding raw `dlopen`/`LoadLibraryA` calls in `dialogs`, and returning explicit `.Err(DialogError{ kind: .LibraryNotFound, ... })` when absent—ideal for headless CI and optional desktop integrations.
+- **Message Boxes, Input, Color & Notifications**: `MessageBox` (`Info`, `Warning`, `Error`, `Question`; `Ok`, `OkCancel`, `YesNo`, `YesNoCancel`), `InputBox`, `PasswordBox`, `ColorChooser`, `Notify`, and `Beep`.
+- **System Tray Model & Callbacks**: `TrayMenuItem` (items, checkboxes, submenus, separators), `TrayConfig` tree validation, tray callbacks, and `TrayIcon` native lifecycle (`InitNative`, `Loop`, `Update`, `Exit`).
+- **DIP Architecture & Backends (`src/backend.lin`)**:
+  - `DialogBackend` trait for dependency injection and deterministic testing.
+  - `TinyfdBackend` (8/8 `tinyfd_*` + 4/4 `tray_*` dynamic symbols via `dynload`).
+  - `AutoFallbackBackend` with zero-DLL native OS fallback implementations for macOS (`backend_macos.lin`), Windows (`backend_windows.lin`), and Linux (`backend_linux.lin`), plus `backend_unsupported.lin` stub.
+  - `MockDialogBackend` with configurable responses and call recording (`MockDialogCall`).
+- **Safe Dynamic Runtime Loading**: Loads optional shared libraries lazily via `dynload`, preserving active backends across failed reloads and returning explicit `.Err(DialogError{ kind: .LibraryNotFound, ... })` when absent. Includes safe handle lifetime management for single-reference `.dylib` loading.
 
 ## Runtime Native Libraries & OS Support
 
-| Capability | Shared Library | Env Override | macOS | Linux | Windows |
-| --- | --- | --- | --- | --- | --- |
-| File dialogs, message boxes, notifications | `tinyfiledialogs` (`libtinyfiledialogs.dylib` / `.so` / `tinyfiledialogs.dll`) | `LIN_DIALOGS_LIB` | AppKit / AppleScript via `libtinyfiledialogs.dylib` | GTK3 / Zenity / KDialog via `libtinyfiledialogs.so` | Win32 COM / Common Dialogs via `tinyfiledialogs.dll` |
-| System tray icon & menu | `tray` (`libtray.dylib` / `.so` / `tray.dll`) | `LIN_TRAY_LIB` | Cocoa `NSStatusBar` via `libtray.dylib` | Ayatana / AppIndicator3 via `libtray.so` | Win32 `Shell_NotifyIcon` via `tray.dll` |
+| Capability | Shared Library | Env Override | Zero-DLL Fallback |
+| --- | --- | --- | --- |
+| File dialogs, message boxes, notifications | `libtinyfiledialogs.dylib` / `.so` / `tinyfiledialogs.dll` | `LIN_DIALOGS_LIB` | macOS / Windows / Linux native backends |
+| System tray icon & menu | `libtray.dylib` / `.so` / `tray.dll` | `LIN_TRAY_LIB` | Explicit `.LibraryNotFound` when absent |
 
 You can also explicitly point to a shared library at runtime via `dialogs.LoadDialogLibraryFrom(path)` or `dialogs.LoadTrayLibraryFrom(path)`.
 
@@ -52,9 +73,20 @@ pub fun Main() {
 }
 ```
 
+## Benchmarks
+
+Recorded reference medians (`aarch64-macos`):
+
+| Benchmark | Median |
+| :--- | :---: |
+| `BenchFilterFormatting` | `1.6 us` |
+| `BenchAppleScriptEscapingAndArgv` | `3.0 us` |
+| `BenchUtf16LeEncoding` | `749.3 ns` |
+| `BenchMockDialogBackendDispatch` | `572.0 ns` |
+
 ## Headless Testing
 
-All option validation, filter formatting, path normalization, C-string escaping, menu tree validation, candidate library path resolution, and graceful `.LibraryNotFound` error handling are verified headlessly in `lin test` without opening any GUI windows.
+All option validation, filter formatting, path normalization, C-string escaping, menu tree validation, candidate library path resolution, `MockDialogBackend` dispatch, and `.LibraryNotFound` handling run headlessly in `lin test` without opening GUI windows.
 
 ## License
 

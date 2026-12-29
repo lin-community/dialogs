@@ -1,20 +1,41 @@
 # dialogs
 
-通过 [`dynload`](https://github.com/lin-community/dynload) 动态加载共享库实现的 Lin 跨平台原生文件对话框、消息框、桌面通知与系统托盘绑定。
+[English](README.md) | 简体中文
+
+面向 [Lin](https://github.com/linlang-dev/lin)（`>= 0.22.0`）的跨平台原生文件对话框、消息框、桌面通知与系统托盘绑定库，结合基于 [`dynload`](https://github.com/lin-community/dynload) 的动态共享库加载（`tinyfiledialogs` + `tray`）、零 DLL 三端原生系统回退后端以及可测的 `DialogBackend` DIP 抽象。
+
+> **说明：** 本包为 `(ffi)` 绑定包（`lin.toml` 有意省略 `pure` 字段）。所有参数校验、转义、Mock 分派与原生回退格式化测试均可在无头 CI 中运行。
+
+## 环境要求
+
+- **Lin**：`>= 0.22.0`
+- **依赖**：`"lin-community/dynload" = ">=0.1.2"`
+
+## 安装
+
+```toml
+[dependencies]
+"lin-community/dialogs" = "0.1.6"
+```
 
 ## 功能特性
 
 - **原生文件与文件夹对话框**：`OpenFile`、`OpenFiles`、`SaveFile`、`SelectFolder`，支持结构化 `FileFilter` 归一化与多选结果解析。
-- **消息框、输入框与桌面通知**：`MessageBox`（`Info`、`Warning`、`Error`、`Question`；`Ok`、`OkCancel`、`YesNo`、`YesNoCancel`）、`InputBox` 与 `Notify`。
-- **系统托盘模型与 FFI 桥接**：`TrayMenuItem`（普通项、复选框、子菜单、分隔线）、`TrayConfig` 菜单树校验以及 `TrayIcon` 原生生命周期管理（`InitNative`、`Loop`、`Update`、`Exit`）。
-- **安全动态运行时加载（无需编译期原生链接）**：通过 `dynload`（`SafeRegistry` + `ResolveCandidates`）按需惰性加载可选原生共享库——重载失败时保留当前活动后端，安全回收被替换句柄，避免在 `dialogs` 中直接调用原始 `dlopen`/`LoadLibraryA`，并在缺库时返回显式 `.Err(DialogError{ kind: .LibraryNotFound, ... })`——适合无头 CI 与可选桌面集成场景。
+- **消息框、输入框、取色器与通知**：`MessageBox`（`Info`、`Warning`、`Error`、`Question`；`Ok`、`OkCancel`、`YesNo`、`YesNoCancel`）、`InputBox`、`PasswordBox`、`ColorChooser`、`Notify` 与 `Beep`。
+- **系统托盘模型与回调**：`TrayMenuItem`（普通项、复选框、子菜单、分隔线）、`TrayConfig` 菜单树校验、托盘回调以及 `TrayIcon` 原生生命周期管理（`InitNative`、`Loop`、`Update`、`Exit`）。
+- **DIP 架构与多后端（`src/backend.lin`）**：
+  - `DialogBackend` trait，支持依赖注入与确定性单元测试。
+  - `TinyfdBackend`（通过 `dynload` 动态加载 8/8 `tinyfd_*` 与 4/4 `tray_*` 符号）。
+  - `AutoFallbackBackend`，内置零 DLL 的 macOS（`backend_macos.lin`）、Windows（`backend_windows.lin`）、Linux（`backend_linux.lin`）原生系统回退后端，以及 `backend_unsupported.lin` 占位回退。
+  - `MockDialogBackend`，支持预设返回值与调用记录（`MockDialogCall`）。
+- **安全动态运行时加载**：通过 `dynload` 按需惰性加载可选共享库，重载失败时保留当前活动后端，缺库时返回显式 `.Err(DialogError{ kind: .LibraryNotFound, ... })`，并包含单引用 `.dylib` 安全句柄生命周期管理。
 
 ## 运行时原生库与系统支持
 
-| 能力 | 共享库 | 环境变量覆盖 | macOS | Linux | Windows |
-| --- | --- | --- | --- | --- | --- |
-| 文件对话框、消息框、通知 | `tinyfiledialogs`（`libtinyfiledialogs.dylib` / `.so` / `tinyfiledialogs.dll`） | `LIN_DIALOGS_LIB` | 通过 `libtinyfiledialogs.dylib` 调用 AppKit / AppleScript | 通过 `libtinyfiledialogs.so` 调用 GTK3 / Zenity / KDialog | 通过 `tinyfiledialogs.dll` 调用 Win32 COM / Common Dialogs |
-| 系统托盘图标与菜单 | `tray`（`libtray.dylib` / `.so` / `tray.dll`） | `LIN_TRAY_LIB` | 通过 `libtray.dylib` 调用 Cocoa `NSStatusBar` | 通过 `libtray.so` 调用 Ayatana / AppIndicator3 | 通过 `tray.dll` 调用 Win32 `Shell_NotifyIcon` |
+| 能力 | 共享库 | 环境变量覆盖 | 零 DLL 原生回退 |
+| --- | --- | --- | --- |
+| 文件对话框、消息框、通知 | `libtinyfiledialogs.dylib` / `.so` / `tinyfiledialogs.dll` | `LIN_DIALOGS_LIB` | macOS / Windows / Linux 原生后端 |
+| 系统托盘图标与菜单 | `libtray.dylib` / `.so` / `tray.dll` | `LIN_TRAY_LIB` | 缺库时显式返回 `.LibraryNotFound` |
 
 也可以在运行时通过 `dialogs.LoadDialogLibraryFrom(path)` 或 `dialogs.LoadTrayLibraryFrom(path)` 显式指定共享库路径。
 
@@ -52,9 +73,20 @@ pub fun Main() {
 }
 ```
 
+## 性能基准
+
+参考中位数（`aarch64-macos`）：
+
+| 基准项 | 中位数 |
+| :--- | :---: |
+| `BenchFilterFormatting` | `1.6 us` |
+| `BenchAppleScriptEscapingAndArgv` | `3.0 us` |
+| `BenchUtf16LeEncoding` | `749.3 ns` |
+| `BenchMockDialogBackendDispatch` | `572.0 ns` |
+
 ## 无头测试
 
-所有选项校验、过滤器格式化、路径归一化、C 字符串转义、菜单树校验、候选库路径解析以及 `.LibraryNotFound` 优雅错误处理均在 `lin test` 中无头验证，无需弹出任何 GUI 窗口。
+所有选项校验、过滤器格式化、路径归一化、C 字符串转义、菜单树校验、候选库路径解析、`MockDialogBackend` 分派与 `.LibraryNotFound` 错误处理均可在 `lin test` 中无头验证，无需弹出任何 GUI 窗口。
 
 ## 许可证
 
