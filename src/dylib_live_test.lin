@@ -286,3 +286,49 @@ fun TestLiveTrayDylibAllSymbolsAndCallbacks(t: ^testing.Test) {
 	t.Assert(!icon.IsNativeActive())
 	t.Equal(ReadDylibI32(h, "test_tray_exit_calls") as I64, 1)
 }
+
+@Test
+fun TestSingleRefDylibNoExtraOpen(t: ^testing.Test) {
+	// Ensures loader retains its own DynHandle (ISSUE-137) without requiring an extra dynload.Open.
+	let dlgPath = match os.LookupEnv("LIN_DIALOGS_LIB") {
+		.Some(p) => TrimAscii(p)
+		.None => ""
+	}
+	if dlgPath.Len() > 0 {
+		match LoadDialogLibraryFrom(dlgPath) {
+			.Ok(_) => {}
+			.Err(e) => panic ("LoadDialogLibraryFrom failed: " + e.ToString())
+		}
+		match Beep() {
+			.Ok(_) => t.Assert(true)
+			.Err(e) => panic ("single-ref Beep failed: " + e.ToString())
+		}
+		match OpenFile(OpenFileOptions.New().WithTitle("Single Ref")) {
+			.Ok(.Some(p)) => t.Equal(p, "/mock/single.png")
+			_ => t.Assert(false)
+		}
+	}
+	let trayPath = match os.LookupEnv("LIN_TRAY_LIB") {
+		.Some(p) => TrimAscii(p)
+		.None => ""
+	}
+	if trayPath.Len() > 0 {
+		match LoadTrayLibraryFrom(trayPath) {
+			.Ok(_) => {}
+			.Err(e) => panic ("LoadTrayLibraryFrom failed: " + e.ToString())
+		}
+		var icon = match TrayIcon.Create(TrayConfig.New("/app/single.png").AddItem(TrayMenuItem.Item("ok", "OK"))) {
+			.Ok(ic) => ic
+			.Err(_) => {
+				t.Assert(false)
+				return
+			}
+		}
+		match icon.InitNative() {
+			.Ok(_) => t.Assert(icon.IsNativeActive())
+			.Err(e) => panic ("single-ref tray_init failed: " + e.ToString())
+		}
+		icon.Exit()
+		t.Assert(!icon.IsNativeActive())
+	}
+}
