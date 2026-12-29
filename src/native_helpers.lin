@@ -1,0 +1,1199 @@
+//! Pure target-independent helpers for native OS dialog backends (macOS AppleScript, Linux zenity/kdialog/notify-send, Windows Win32 UTF-16LE & ABI layouts).
+
+// --- Hex RGB Color Helpers ---
+
+fun HexDigitValue(b: U8) -> I64 {
+	if b >= b'0' && b <= b'9' {
+		return (b - b'0') as I64
+	}
+	if b >= b'A' && b <= b'F' {
+		return (b - b'A') as I64 + 10
+	}
+	if b >= b'a' && b <= b'f' {
+		return (b - b'a') as I64 + 10
+	}
+	-1
+}
+
+fun HexCharUpper(v: U8) -> U8 {
+	let n = v & 0x0Fu8
+	if n < 10u8 {
+		b'0' + n
+	} else {
+		b'A' + (n - 10u8)
+	}
+}
+
+/// Formats RGB bytes into uppercase `#RRGGBB` hex string.
+pub fun FormatHexRgb(r: U8, g: U8, b: U8) -> String {
+	let sb = StringBuilder.WithCapacity(7)
+	sb.AppendByte(b'#')
+	sb.AppendByte(HexCharUpper(r >> 4))
+	sb.AppendByte(HexCharUpper(r))
+	sb.AppendByte(HexCharUpper(g >> 4))
+	sb.AppendByte(HexCharUpper(g))
+	sb.AppendByte(HexCharUpper(b >> 4))
+	sb.AppendByte(HexCharUpper(b))
+	sb.Build()
+}
+
+/// Parses a `#RRGGBB` hex string into `ColorRgb`, returning `.None` if malformed.
+pub fun ParseHexRgb(hex: String) -> ?ColorRgb {
+	let s = TrimAscii(hex)
+	if s.Len() != 7 || s.ByteAt(0) != b'#' {
+		return .None
+	}
+	let rHi = HexDigitValue(s.ByteAt(1))
+	let rLo = HexDigitValue(s.ByteAt(2))
+	let gHi = HexDigitValue(s.ByteAt(3))
+	let gLo = HexDigitValue(s.ByteAt(4))
+	let bHi = HexDigitValue(s.ByteAt(5))
+	let bLo = HexDigitValue(s.ByteAt(6))
+	if rHi < 0 || rLo < 0 || gHi < 0 || gLo < 0 || bHi < 0 || bLo < 0 {
+		return .None
+	}
+	let r = ((rHi << 4) | rLo) as U8
+	let g = ((gHi << 4) | gLo) as U8
+	let b = ((bHi << 4) | bLo) as U8
+	.Some(ColorRgb{
+		r: r
+		g: g
+		b: b
+		hex: FormatHexRgb(r, g, b)
+	})
+}
+
+// --- Shared Control / NUL Sanitizers ---
+
+/// Returns `true` if `s` contains NUL (`0x00`), ASCII control bytes (`< 0x20`), or DEL (`0x7F`).
+pub fun HasControlChar(s: String) -> Bool {
+	var i: I64 = 0
+	let n = s.Len()
+	for i < n {
+		let b = s.ByteAt(i)
+		if b < 0x20u8 || b == 0x7Fu8 {
+			return true
+		}
+		i += 1
+	}
+	false
+}
+
+/// Strips embedded NUL bytes from `s` (zero allocations when clean).
+pub fun StripNul(s: String) -> String {
+	if !HasNulByte(s) {
+		return s
+	}
+	let sb = StringBuilder.WithCapacity(s.Len())
+	var i: I64 = 0
+	for i < s.Len() {
+		let b = s.ByteAt(i)
+		if b != 0u8 {
+			sb.AppendByte(b)
+		}
+		i += 1
+	}
+	sb.Build()
+}
+
+// --- macOS AppleScript Escaping & Argv Builders ---
+
+/// Strictly escapes a string for embedding inside an AppleScript double-quoted literal.
+///
+/// - Escapes `\` -> `\\`, `"` -> `\"`
+/// - Converts `\n` -> `\n`, `\r` -> `\r`, `\t` -> `\t` (escaped sequences)
+/// - Strips NUL (`0x00`) and all other ASCII control characters (`< 0x20` and `0x7F`)
+///
+/// Combined with argv-only `osascript -e <script>` execution (never `/bin/sh -c`),
+/// this prevents both shell injection and AppleScript statement breakout.
+pub fun EscapeAppleScriptString(s: String) -> String {
+	let n = s.Len()
+	let bs = s.Bytes()
+	var firstSpecial: I64 = -1
+	var i: I64 = 0
+	for i < n {
+		let b = bs[i]
+		if b == b'\\' || b == b'"' || b < 0x20u8 || b == 0x7Fu8 {
+			firstSpecial = i
+			break
+		}
+		i += 1
+	}
+	if firstSpecial < 0 {
+		return s
+	}
+	let sb = StringBuilder.WithCapacity(n + 8)
+	if firstSpecial > 0 {
+		sb.AppendSlice(bs[0..firstSpecial])
+	}
+	i = firstSpecial
+	for i < n {
+		let b = bs[i]
+		if b == b'\\' {
+			sb.Append(#"\\"#)
+		} else if b == b'"' {
+			sb.Append(#"\""#)
+		} else if b == b'\n' {
+			sb.Append(#"\n"#)
+		} else if b == b'\r' {
+			sb.Append(#"\r"#)
+		} else if b == b'\t' {
+			sb.Append(#"\t"#)
+		} else if b < 0x20u8 || b == 0x7Fu8 {
+			// Strip NUL and control characters to prevent parser/injection issues.
+		} else {
+			sb.AppendByte(b)
+		}
+		i += 1
+	}
+	sb.Build()
+}
+
+/// Wraps `s` in double quotes after applying `EscapeAppleScriptString`.
+pub fun QuoteAppleScriptString(s: String) -> String {
+	"\"" + EscapeAppleScriptString(s) + "\""
+}
+
+/// Returns the argv list passed directly to `/usr/bin/osascript` (no shell).
+pub fun BuildMacosOsascriptArgv(script: String) -> List[String] {
+	let args: List[String] = ["-e", script]
+	args
+}
+
+fun AppendMacosExtensionList(sb: StringBuilder, filters: List[FileFilter]) -> Bool {
+	let exts: List[String] = []
+	var hasWildcard = false
+	var i: I64 = 0
+	for i < filters.Len() {
+		let fexts = filters[i].extensions
+		var j: I64 = 0
+		for j < fexts.Len() {
+			let e = fexts[j]
+			if e == "*" {
+				hasWildcard = true
+			} else if IsSafeExtension(e) {
+				AppendUniqueStr(exts, e)
+			}
+			j += 1
+		}
+		i += 1
+	}
+	if hasWildcard || exts.Len() == 0 {
+		return false
+	}
+	sb.Append(" of type {")
+	var k: I64 = 0
+	for k < exts.Len() {
+		if k > 0 {
+			sb.Append(", ")
+		}
+		sb.Append(QuoteAppleScriptString(exts[k]))
+		k += 1
+	}
+	sb.Append("}")
+	true
+}
+
+/// Builds an AppleScript snippet for `choose file` (single or multiple selection).
+pub fun BuildMacosOpenFileScript(opts: OpenFileOptions, allowMultiple: Bool) -> String {
+	let sb = StringBuilder.New()
+	if allowMultiple {
+		sb.Append("set picked to choose file with prompt ")
+	} else {
+		sb.Append("POSIX path of (choose file with prompt ")
+	}
+	sb.Append(QuoteAppleScriptString(opts.title))
+	_ = AppendMacosExtensionList(sb, opts.filters)
+	let defPath = NormalizePath(opts.defaultPath, "macos")
+	if defPath.Len() > 0 {
+		sb.Append(" default location (POSIX file ")
+		sb.Append(QuoteAppleScriptString(defPath))
+		sb.Append(")")
+	}
+	if allowMultiple {
+		sb.Append(" with multiple selections allowed\n")
+		sb.Append(#"set out to ""\#n"#)
+		sb.Append("repeat with f in picked\n")
+		sb.Append("set out to out & POSIX path of f & linefeed\n")
+		sb.Append("end repeat\n")
+		sb.Append("return out")
+	} else {
+		sb.Append(")")
+	}
+	sb.Build()
+}
+
+/// Builds an AppleScript snippet for `choose file name`.
+pub fun BuildMacosSaveFileScript(opts: SaveFileOptions) -> String {
+	let sb = StringBuilder.New()
+	sb.Append("POSIX path of (choose file name with prompt ")
+	sb.Append(QuoteAppleScriptString(opts.title))
+	let defDir = NormalizePath(opts.defaultPath, "macos")
+	if defDir.Len() > 0 {
+		sb.Append(" default location (POSIX file ")
+		sb.Append(QuoteAppleScriptString(defDir))
+		sb.Append(")")
+	}
+	let defName = TrimAscii(opts.defaultFileName)
+	if defName.Len() > 0 {
+		sb.Append(" default name ")
+		sb.Append(QuoteAppleScriptString(defName))
+	}
+	sb.Append(")")
+	sb.Build()
+}
+
+/// Builds an AppleScript snippet for `choose folder`.
+pub fun BuildMacosSelectFolderScript(opts: FolderOptions) -> String {
+	let sb = StringBuilder.New()
+	sb.Append("POSIX path of (choose folder with prompt ")
+	sb.Append(QuoteAppleScriptString(opts.title))
+	let defDir = NormalizePath(opts.defaultPath, "macos")
+	if defDir.Len() > 0 {
+		sb.Append(" default location (POSIX file ")
+		sb.Append(QuoteAppleScriptString(defDir))
+		sb.Append(")")
+	}
+	sb.Append(")")
+	sb.Build()
+}
+
+/// Builds an AppleScript snippet for `display dialog` message box.
+pub fun BuildMacosMessageBoxScript(opts: MessageBoxOptions) -> String {
+	let sb = StringBuilder.New()
+	sb.Append("display dialog ")
+	sb.Append(QuoteAppleScriptString(opts.message))
+	sb.Append(" with title ")
+	sb.Append(QuoteAppleScriptString(opts.title))
+	match opts.buttons {
+		.Ok => {
+			sb.Append(#" buttons {"OK"} default button "OK""#)
+		}
+		.OkCancel => {
+			sb.Append(#" buttons {"Cancel", "OK"}"#)
+			if opts.defaultButton == 0 {
+				sb.Append(#" default button "Cancel""#)
+			} else {
+				sb.Append(#" default button "OK""#)
+			}
+			sb.Append(#" cancel button "Cancel""#)
+		}
+		.YesNo => {
+			sb.Append(#" buttons {"No", "Yes"}"#)
+			if opts.defaultButton == 0 {
+				sb.Append(#" default button "No""#)
+			} else {
+				sb.Append(#" default button "Yes""#)
+			}
+		}
+		.YesNoCancel => {
+			sb.Append(#" buttons {"Cancel", "No", "Yes"}"#)
+			if opts.defaultButton == 2 {
+				sb.Append(#" default button "No""#)
+			} else if opts.defaultButton == 0 {
+				sb.Append(#" default button "Cancel""#)
+			} else {
+				sb.Append(#" default button "Yes""#)
+			}
+			sb.Append(#" cancel button "Cancel""#)
+		}
+	}
+	match opts.kind {
+		.Info => sb.Append(" with icon note")
+		.Warning => sb.Append(" with icon caution")
+		.Error => sb.Append(" with icon stop")
+		.Question => sb.Append(" with icon note")
+	}
+	sb.Build()
+}
+
+/// Builds an AppleScript snippet for `display dialog ... default answer ...` (with optional `hidden answer`).
+pub fun BuildMacosInputBoxScript(opts: InputBoxOptions, password: Bool) -> String {
+	let sb = StringBuilder.New()
+	sb.Append("text returned of (display dialog ")
+	sb.Append(QuoteAppleScriptString(opts.message))
+	sb.Append(" with title ")
+	sb.Append(QuoteAppleScriptString(opts.title))
+	if password {
+		sb.Append(#" default answer "" with hidden answer)"#)
+	} else {
+		sb.Append(" default answer ")
+		sb.Append(QuoteAppleScriptString(opts.defaultInput))
+		sb.Append(")")
+	}
+	sb.Build()
+}
+
+/// Builds an AppleScript snippet for `choose color`.
+pub fun BuildMacosColorChooserScript(opts: ColorChooserOptions) -> String {
+	let sb = StringBuilder.New()
+	sb.Append("choose color")
+	if let .Some(rgb) = ParseHexRgb(opts.defaultHex) {
+		let r16 = rgb.r as I64 * 257
+		let g16 = rgb.g as I64 * 257
+		let b16 = rgb.b as I64 * 257
+		sb.Append(" default color {")
+		sb.Append(r16.ToString())
+		sb.Append(", ")
+		sb.Append(g16.ToString())
+		sb.Append(", ")
+		sb.Append(b16.ToString())
+		sb.Append("}")
+	}
+	sb.Build()
+}
+
+/// Builds an AppleScript snippet for `display notification`.
+pub fun BuildMacosNotifyScript(opts: NotifyOptions) -> String {
+	let sb = StringBuilder.New()
+	sb.Append("display notification ")
+	sb.Append(QuoteAppleScriptString(opts.message))
+	sb.Append(" with title ")
+	sb.Append(QuoteAppleScriptString(opts.title))
+	sb.Build()
+}
+
+/// Builds an AppleScript snippet for system alert beep.
+pub fun BuildMacosBeepScript() -> String {
+	"beep"
+}
+
+pub fun BuildMacosOpenFileArgv(opts: OpenFileOptions, allowMultiple: Bool) -> List[String] {
+	BuildMacosOsascriptArgv(BuildMacosOpenFileScript(opts, allowMultiple))
+}
+
+pub fun BuildMacosSaveFileArgv(opts: SaveFileOptions) -> List[String] {
+	BuildMacosOsascriptArgv(BuildMacosSaveFileScript(opts))
+}
+
+pub fun BuildMacosSelectFolderArgv(opts: FolderOptions) -> List[String] {
+	BuildMacosOsascriptArgv(BuildMacosSelectFolderScript(opts))
+}
+
+pub fun BuildMacosMessageBoxArgv(opts: MessageBoxOptions) -> List[String] {
+	BuildMacosOsascriptArgv(BuildMacosMessageBoxScript(opts))
+}
+
+pub fun BuildMacosInputBoxArgv(opts: InputBoxOptions, password: Bool) -> List[String] {
+	BuildMacosOsascriptArgv(BuildMacosInputBoxScript(opts, password))
+}
+
+pub fun BuildMacosColorChooserArgv(opts: ColorChooserOptions) -> List[String] {
+	BuildMacosOsascriptArgv(BuildMacosColorChooserScript(opts))
+}
+
+pub fun BuildMacosNotifyArgv(opts: NotifyOptions) -> List[String] {
+	BuildMacosOsascriptArgv(BuildMacosNotifyScript(opts))
+}
+
+fun ParseDecimalInt(s: String) -> ?I64 {
+	let t = TrimAscii(s)
+	if t.Len() == 0 {
+		return .None
+	}
+	var val: I64 = 0
+	var i: I64 = 0
+	for i < t.Len() {
+		let b = t.ByteAt(i)
+		if b < b'0' || b > b'9' {
+			return .None
+		}
+		val = val * 10 + (b - b'0') as I64
+		if val > 1000000 {
+			return .None
+		}
+		i += 1
+	}
+	.Some(val)
+}
+
+fun ClampU8From16Bit(v: I64) -> U8 {
+	if v <= 0 {
+		return 0u8
+	}
+	if v >= 65535 {
+		return 255u8
+	}
+	((v + 128) / 257) as U8
+}
+
+/// Parses AppleScript `choose color` stdout (`"{65535, 0, 32768}"`) into `ColorRgb`.
+pub fun ParseMacosColorOutput(stdout: String) -> ?ColorRgb {
+	var t = TrimAscii(stdout)
+	if t.Len() < 5 {
+		return .None
+	}
+	if t.ByteAt(0) == b'{' && t.ByteAt(t.Len() - 1) == b'}' {
+		t = t.Slice(1, t.Len() - 1)
+	}
+	let parts: List[String] = []
+	var start: I64 = 0
+	var i: I64 = 0
+	for i <= t.Len() {
+		if i == t.Len() || t.ByteAt(i) == b',' {
+			parts.Push(TrimAscii(t.Slice(start, i)))
+			start = i + 1
+		}
+		i += 1
+	}
+	if parts.Len() != 3 {
+		return .None
+	}
+	let r16 = match ParseDecimalInt(parts[0]) {
+		.Some(v) => v
+		.None => return .None
+	}
+	let g16 = match ParseDecimalInt(parts[1]) {
+		.Some(v) => v
+		.None => return .None
+	}
+	let b16 = match ParseDecimalInt(parts[2]) {
+		.Some(v) => v
+		.None => return .None
+	}
+	let r = ClampU8From16Bit(r16)
+	let g = ClampU8From16Bit(g16)
+	let b = ClampU8From16Bit(b16)
+	.Some(ColorRgb{
+		r: r
+		g: g
+		b: b
+		hex: FormatHexRgb(r, g, b)
+	})
+}
+
+/// Maps AppleScript `display dialog` stdout (`"button returned:OK"`) to `DialogButton`.
+pub fun ParseMacosMessageBoxOutput(stdout: String, buttons: MessageButtons) -> DialogButton {
+	let lower = ToLowerAscii(TrimAscii(stdout))
+	if lower.Contains("button returned:yes") {
+		return .Yes
+	}
+	if lower.Contains("button returned:no") {
+		return .No
+	}
+	if lower.Contains("button returned:cancel") {
+		return .Cancel
+	}
+	if lower.Contains("button returned:ok") {
+		return .Ok
+	}
+	match buttons {
+		.Ok => .Ok
+		.OkCancel => .Cancel
+		.YesNo => .No
+		.YesNoCancel => .Cancel
+	}
+}
+
+/// Splits newline-delimited POSIX paths from AppleScript multi-select output.
+pub fun ParseMacosMultiPathsOutput(stdout: String) -> List[String] {
+	let out: List[String] = []
+	var start: I64 = 0
+	var i: I64 = 0
+	for i <= stdout.Len() {
+		if i == stdout.Len() || stdout.ByteAt(i) == b'\n' || stdout.ByteAt(i) == b'\r' {
+			let line = TrimAscii(stdout.Slice(start, i))
+			if line.Len() > 0 {
+				out.Push(line)
+			}
+			start = i + 1
+		}
+		i += 1
+	}
+	out
+}
+
+// --- Linux zenity / kdialog / notify-send Argv-Only Builders ---
+
+fun FormatSpaceGlobs(exts: List[String]) -> String {
+	let sb = StringBuilder.New()
+	var i: I64 = 0
+	for i < exts.Len() {
+		if i > 0 {
+			sb.Append(" ")
+		}
+		if exts[i] == "*" {
+			sb.Append("*")
+		} else {
+			sb.Append("*.")
+			sb.Append(exts[i])
+		}
+		i += 1
+	}
+	sb.Build()
+}
+
+/// Builds argv list for `zenity` file-open dialog (zero shell interpolation).
+pub fun BuildZenityOpenFileArgs(opts: OpenFileOptions, allowMultiple: Bool) -> List[String] {
+	let args: List[String] = ["--file-selection", "--title=" + StripNul(opts.title)]
+	if allowMultiple {
+		args.Push("--multiple")
+		args.Push("--separator=|")
+	}
+	let defPath = NormalizePath(opts.defaultPath, "linux")
+	if defPath.Len() > 0 {
+		args.Push("--filename=" + StripNul(defPath))
+	}
+	var i: I64 = 0
+	for i < opts.filters.Len() {
+		let f = opts.filters[i]
+		if f.extensions.Len() > 0 {
+			args.Push("--file-filter=" + StripNul(f.name) + " | " + FormatSpaceGlobs(f.extensions))
+		}
+		i += 1
+	}
+	args
+}
+
+/// Builds argv list for `zenity` save-file dialog (zero shell interpolation).
+pub fun BuildZenitySaveFileArgs(opts: SaveFileOptions) -> List[String] {
+	let args: List[String] = [
+		"--file-selection",
+		"--save",
+		"--confirm-overwrite",
+		"--title=" + StripNul(opts.title),
+	]
+	let defPath = opts.ResolvedDefaultPath("linux")
+	if defPath.Len() > 0 {
+		args.Push("--filename=" + StripNul(defPath))
+	}
+	var i: I64 = 0
+	for i < opts.filters.Len() {
+		let f = opts.filters[i]
+		if f.extensions.Len() > 0 {
+			args.Push("--file-filter=" + StripNul(f.name) + " | " + FormatSpaceGlobs(f.extensions))
+		}
+		i += 1
+	}
+	args
+}
+
+/// Builds argv list for `zenity` directory picker dialog.
+pub fun BuildZenitySelectFolderArgs(opts: FolderOptions) -> List[String] {
+	let args: List[String] = ["--file-selection", "--directory", "--title=" + StripNul(opts.title)]
+	let defPath = NormalizePath(opts.defaultPath, "linux")
+	if defPath.Len() > 0 {
+		args.Push("--filename=" + StripNul(defPath))
+	}
+	args
+}
+
+/// Builds argv list for `zenity` message box.
+pub fun BuildZenityMessageBoxArgs(opts: MessageBoxOptions) -> List[String] {
+	let mode = match opts.buttons {
+		.Ok => {
+			match opts.kind {
+				.Info => "--info"
+				.Warning => "--warning"
+				.Error => "--error"
+				.Question => "--info"
+			}
+		}
+		_ => "--question"
+	}
+	let args: List[String] = [
+		mode,
+		"--title=" + StripNul(opts.title),
+		"--text=" + StripNul(opts.message),
+	]
+	match opts.buttons {
+		.YesNoCancel => {
+			args.Push("--ok-label=Yes")
+			args.Push("--cancel-label=Cancel")
+			args.Push("--extra-button=No")
+		}
+		.YesNo => {
+			args.Push("--ok-label=Yes")
+			args.Push("--cancel-label=No")
+		}
+		.OkCancel => {
+			args.Push("--ok-label=OK")
+			args.Push("--cancel-label=Cancel")
+		}
+		.Ok => {}
+	}
+	args
+}
+
+/// Builds argv list for `zenity` text entry or password dialog.
+pub fun BuildZenityInputBoxArgs(opts: InputBoxOptions, password: Bool) -> List[String] {
+	if password {
+		let args: List[String] = [
+			"--password",
+			"--title=" + StripNul(opts.title),
+			"--text=" + StripNul(opts.message),
+		]
+		return args
+	}
+	let args: List[String] = [
+		"--entry",
+		"--title=" + StripNul(opts.title),
+		"--text=" + StripNul(opts.message),
+		"--entry-text=" + StripNul(opts.defaultInput),
+	]
+	args
+}
+
+/// Builds argv list for `zenity` color selection dialog.
+pub fun BuildZenityColorChooserArgs(opts: ColorChooserOptions) -> List[String] {
+	let args: List[String] = ["--color-selection", "--title=" + StripNul(opts.title)]
+	if let .Some(rgb) = ParseHexRgb(opts.defaultHex) {
+		args.Push("--color=" + rgb.hex)
+	}
+	args
+}
+
+/// Builds argv list for `zenity` notification.
+pub fun BuildZenityNotifyArgs(opts: NotifyOptions) -> List[String] {
+	let args: List[String] = [
+		"--notification",
+		"--text=" + StripNul(opts.title) + "\n" + StripNul(opts.message),
+	]
+	args
+}
+
+fun FormatKdialogFilter(filters: List[FileFilter]) -> String {
+	let sb = StringBuilder.New()
+	var i: I64 = 0
+	for i < filters.Len() {
+		let f = filters[i]
+		if f.extensions.Len() > 0 {
+			if i > 0 {
+				sb.Append("\n")
+			}
+			sb.Append(StripNul(f.name))
+			sb.Append(" (")
+			sb.Append(FormatSpaceGlobs(f.extensions))
+			sb.Append(")")
+		}
+		i += 1
+	}
+	sb.Build()
+}
+
+/// Builds argv list for `kdialog` open-file dialog.
+pub fun BuildKdialogOpenFileArgs(opts: OpenFileOptions, allowMultiple: Bool) -> List[String] {
+	let args: List[String] = ["--getopenfilename", "--title", StripNul(opts.title)]
+	if allowMultiple {
+		args.Push("--multiple")
+		args.Push("--separate-output")
+	}
+	let defPath = NormalizePath(opts.defaultPath, "linux")
+	args.Push(if defPath.Len() > 0 {
+		StripNul(defPath)
+	} else {
+		"."
+	})
+	let filt = FormatKdialogFilter(opts.filters)
+	if filt.Len() > 0 {
+		args.Push(filt)
+	}
+	args
+}
+
+/// Builds argv list for `kdialog` save-file dialog.
+pub fun BuildKdialogSaveFileArgs(opts: SaveFileOptions) -> List[String] {
+	let args: List[String] = ["--getsavefilename", "--title", StripNul(opts.title)]
+	let defPath = opts.ResolvedDefaultPath("linux")
+	args.Push(if defPath.Len() > 0 {
+		StripNul(defPath)
+	} else {
+		"."
+	})
+	let filt = FormatKdialogFilter(opts.filters)
+	if filt.Len() > 0 {
+		args.Push(filt)
+	}
+	args
+}
+
+/// Builds argv list for `kdialog` directory picker dialog.
+pub fun BuildKdialogSelectFolderArgs(opts: FolderOptions) -> List[String] {
+	let defPath = NormalizePath(opts.defaultPath, "linux")
+	let args: List[String] = [
+		"--getexistingdirectory",
+		"--title",
+		StripNul(opts.title),
+		if defPath.Len() > 0 {
+			StripNul(defPath)
+		} else {
+			"."
+		},
+	]
+	args
+}
+
+/// Builds argv list for `kdialog` message box.
+pub fun BuildKdialogMessageBoxArgs(opts: MessageBoxOptions) -> List[String] {
+	let flag = match opts.buttons {
+		.Ok => {
+			match opts.kind {
+				.Error => "--error"
+				.Warning => "--sorry"
+				_ => "--msgbox"
+			}
+		}
+		.OkCancel => "--warningcontinuecancel"
+		.YesNo => "--yesno"
+		.YesNoCancel => "--yesnocancel"
+	}
+	let args: List[String] = [flag, StripNul(opts.message), "--title", StripNul(opts.title)]
+	args
+}
+
+/// Builds argv list for `kdialog` text input or password dialog.
+pub fun BuildKdialogInputBoxArgs(opts: InputBoxOptions, password: Bool) -> List[String] {
+	if password {
+		let args: List[String] = [
+			"--password", StripNul(opts.message), "--title", StripNul(opts.title),
+		]
+		return args
+	}
+	let args: List[String] = [
+		"--inputbox", StripNul(opts.message), StripNul(opts.defaultInput), "--title",
+		StripNul(opts.title),
+	]
+	args
+}
+
+/// Builds argv list for `kdialog` color chooser dialog.
+pub fun BuildKdialogColorChooserArgs(opts: ColorChooserOptions) -> List[String] {
+	let args: List[String] = ["--getcolor", "--title", StripNul(opts.title)]
+	if let .Some(rgb) = ParseHexRgb(opts.defaultHex) {
+		args.Push("--default")
+		args.Push(rgb.hex)
+	}
+	args
+}
+
+/// Builds argv list for `kdialog` passive popup notification.
+pub fun BuildKdialogNotifyArgs(opts: NotifyOptions) -> List[String] {
+	let args: List[String] = [
+		"--passivepopup", StripNul(opts.message), "5", "--title", StripNul(opts.title),
+	]
+	args
+}
+
+/// Builds argv list for `notify-send` desktop notification (zero shell interpolation).
+pub fun BuildNotifySendArgs(opts: NotifyOptions) -> List[String] {
+	let urgency = match opts.kind {
+		.Error => "critical"
+		.Warning => "normal"
+		.Info => "normal"
+		.Question => "low"
+	}
+	let args: List[String] = [
+		"--urgency=" + urgency, "--", StripNul(opts.title), StripNul(opts.message),
+	]
+	args
+}
+
+/// Parses Linux `zenity`/`kdialog` color output (`"#RRGGBB"`, `"rgb(r,g,b)"`, or `"rgba(r,g,b,a)"`).
+pub fun ParseLinuxColorOutput(stdout: String) -> ?ColorRgb {
+	let s = TrimAscii(stdout)
+	if let .Some(rgb) = ParseHexRgb(s) {
+		return .Some(rgb)
+	}
+	let lower = ToLowerAscii(s)
+	var body = ""
+	if lower.StartsWith("rgb(") && lower.EndsWith(")") {
+		body = lower.Slice(4, lower.Len() - 1)
+	} else if lower.StartsWith("rgba(") && lower.EndsWith(")") {
+		body = lower.Slice(5, lower.Len() - 1)
+	} else {
+		return .None
+	}
+	let parts: List[String] = []
+	var start: I64 = 0
+	var i: I64 = 0
+	for i <= body.Len() {
+		if i == body.Len() || body.ByteAt(i) == b',' {
+			parts.Push(TrimAscii(body.Slice(start, i)))
+			start = i + 1
+		}
+		i += 1
+	}
+	if parts.Len() < 3 {
+		return .None
+	}
+	let rVal = match ParseDecimalInt(parts[0]) {
+		.Some(v) => v
+		.None => return .None
+	}
+	let gVal = match ParseDecimalInt(parts[1]) {
+		.Some(v) => v
+		.None => return .None
+	}
+	let bVal = match ParseDecimalInt(parts[2]) {
+		.Some(v) => v
+		.None => return .None
+	}
+	if rVal > 255 || gVal > 255 || bVal > 255 {
+		return .None
+	}
+	let r = rVal as U8
+	let g = gVal as U8
+	let b = bVal as U8
+	.Some(ColorRgb{
+		r: r
+		g: g
+		b: b
+		hex: FormatHexRgb(r, g, b)
+	})
+}
+
+// --- Windows UTF-16LE Encoding, Decoding & Win32 ABI Layouts ---
+
+/// Encodes a UTF-8 `String` to a NUL-terminated UTF-16LE code unit list (with surrogate pairs for > U+FFFF).
+/// Embedded NUL bytes are stripped before encoding so the trailing `0u16` is the sole terminator.
+pub fun EncodeUtf16LeNul(s: String) -> List[U16] {
+	let bs = s.Bytes()
+	let n = bs.Len()
+	let out = List[U16].WithCapacity(n + 1)
+	var i: I64 = 0
+	for i < n {
+		let b0 = bs[i] as I64
+		if b0 == 0 {
+			i += 1
+			continue
+		}
+		var cp: I64 = 0xFFFD
+		if b0 < 0x80 {
+			cp = b0
+			i += 1
+		} else if (b0 & 0xE0) == 0xC0 && i + 1 < n {
+			let b1 = bs[i + 1] as I64
+			if (b1 & 0xC0) == 0x80 {
+				let c = ((b0 & 0x1F) << 6) | (b1 & 0x3F)
+				cp = if c >= 0x80 { c } else { 0xFFFD }
+				i += 2
+			} else {
+				i += 1
+			}
+		} else if (b0 & 0xF0) == 0xE0 && i + 2 < n {
+			let b1 = bs[i + 1] as I64
+			let b2 = bs[i + 2] as I64
+			if (b1 & 0xC0) == 0x80 && (b2 & 0xC0) == 0x80 {
+				let c = ((b0 & 0x0F) << 12) | ((b1 & 0x3F) << 6) | (b2 & 0x3F)
+				if c >= 0x800 && !(c >= 0xD800 && c <= 0xDFFF) {
+					cp = c
+				}
+				i += 3
+			} else {
+				i += 1
+			}
+		} else if (b0 & 0xF8) == 0xF0 && i + 3 < n {
+			let b1 = bs[i + 1] as I64
+			let b2 = bs[i + 2] as I64
+			let b3 = bs[i + 3] as I64
+			if (b1 & 0xC0) == 0x80 && (b2 & 0xC0) == 0x80 && (b3 & 0xC0) == 0x80 {
+				let c = ((b0 & 0x07) << 18) | ((b1 & 0x3F) << 12) | ((b2 & 0x3F) << 6) | (b3 & 0x3F)
+				if c >= 0x10000 && c <= 0x10FFFF {
+					cp = c
+				}
+				i += 4
+			} else {
+				i += 1
+			}
+		} else {
+			i += 1
+		}
+		if cp <= 0xFFFF {
+			out.Push(cp as U16)
+		} else {
+			let adj = cp - 0x10000
+			let hi = 0xD800 + (adj >> 10)
+			let lo = 0xDC00 + (adj & 0x3FF)
+			out.Push(hi as U16)
+			out.Push(lo as U16)
+		}
+	}
+	out.Push(0u16)
+	out
+}
+
+fun AppendUtf8CodePoint(sb: StringBuilder, cp: I64) {
+	if cp < 0x80 {
+		sb.AppendByte(cp as U8)
+	} else if cp < 0x800 {
+		sb.AppendByte((0xC0 | (cp >> 6)) as U8)
+		sb.AppendByte((0x80 | (cp & 0x3F)) as U8)
+	} else if cp < 0x10000 {
+		sb.AppendByte((0xE0 | (cp >> 12)) as U8)
+		sb.AppendByte((0x80 | ((cp >> 6) & 0x3F)) as U8)
+		sb.AppendByte((0x80 | (cp & 0x3F)) as U8)
+	} else {
+		sb.AppendByte((0xF0 | (cp >> 18)) as U8)
+		sb.AppendByte((0x80 | ((cp >> 12) & 0x3F)) as U8)
+		sb.AppendByte((0x80 | ((cp >> 6) & 0x3F)) as U8)
+		sb.AppendByte((0x80 | (cp & 0x3F)) as U8)
+	}
+}
+
+/// Decodes a NUL-terminated UTF-16LE slice into a UTF-8 `String` (stopping at the first `0u16`).
+pub fun DecodeUtf16LeNul(units: Slice[U16]) -> String {
+	let sb = StringBuilder.WithCapacity(units.Len())
+	var i: I64 = 0
+	for i < units.Len() {
+		let u = units[i] as I64
+		if u == 0 {
+			break
+		}
+		if u >= 0xD800 && u <= 0xDBFF {
+			if i + 1 < units.Len() {
+				let lo = units[i + 1] as I64
+				if lo >= 0xDC00 && lo <= 0xDFFF {
+					let cp = 0x10000 + (((u - 0xD800) << 10) | lo - 0xDC00)
+					AppendUtf8CodePoint(sb, cp)
+					i += 2
+					continue
+				}
+			}
+			AppendUtf8CodePoint(sb, 0xFFFD)
+			i += 1
+		} else if u >= 0xDC00 && u <= 0xDFFF {
+			AppendUtf8CodePoint(sb, 0xFFFD)
+			i += 1
+		} else {
+			AppendUtf8CodePoint(sb, u)
+			i += 1
+		}
+	}
+	sb.Build()
+}
+
+fun AppendUtf16NoNul(out: List[U16], s: String) {
+	let enc = EncodeUtf16LeNul(s)
+	var i: I64 = 0
+	for i + 1 < enc.Len() {
+		out.Push(enc[i])
+		i += 1
+	}
+}
+
+/// Builds a double-NUL-terminated Win32 `OPENFILENAMEW.lpstrFilter` buffer (`"Desc\0*.a;*.b\0\0"`).
+pub fun BuildWin32FilterBuffer(filters: List[FileFilter]) -> List[U16] {
+	let out: List[U16] = []
+	var added: I64 = 0
+	var i: I64 = 0
+	for i < filters.Len() {
+		let f = filters[i]
+		if f.extensions.Len() > 0 {
+			let patSb = StringBuilder.New()
+			var j: I64 = 0
+			for j < f.extensions.Len() {
+				if j > 0 {
+					patSb.Append(";")
+				}
+				if f.extensions[j] == "*" {
+					patSb.Append("*.*")
+				} else {
+					patSb.Append("*.")
+					patSb.Append(f.extensions[j])
+				}
+				j += 1
+			}
+			let patStr = patSb.Build()
+			AppendUtf16NoNul(out, f.name + " (" + patStr + ")")
+			out.Push(0u16)
+			AppendUtf16NoNul(out, patStr)
+			out.Push(0u16)
+			added += 1
+		}
+		i += 1
+	}
+	if added == 0 {
+		return []
+	}
+	out.Push(0u16)
+	out
+}
+
+/// Splits a double-NUL-terminated buffer returned by `GetOpenFileNameW` (`OFN_ALLOWMULTISELECT | OFN_EXPLORER`).
+pub fun SplitWin32MultiPaths(units: Slice[U16]) -> List[String] {
+	let parts: List[String] = []
+	var start: I64 = 0
+	var i: I64 = 0
+	for i < units.Len() {
+		if units[i] == 0u16 {
+			if i == start {
+				break
+			}
+			parts.Push(DecodeUtf16LeNul(units[start..i]))
+			start = i + 1
+		}
+		i += 1
+	}
+	if parts.Len() <= 1 {
+		return parts
+	}
+	let dir = NormalizePath(parts[0], "windows")
+	let out: List[String] = []
+	var k: I64 = 1
+	for k < parts.Len() {
+		out.Push(JoinDefaultPath(dir, parts[k], "windows"))
+		k += 1
+	}
+	out
+}
+
+/// Computes Win32 `MessageBoxW` `uType` (`MB_*`) flags from `MessageBoxKind`, `MessageButtons`, and `defaultButton`.
+pub fun BuildWin32MessageBoxFlags(kind: MessageBoxKind, buttons: MessageButtons, defaultButton: I32) -> U32 {
+	var flags: U32 = match buttons {
+		.Ok => 0x00000000u32 // MB_OK
+		.OkCancel => 0x00000001u32 // MB_OKCANCEL
+		.YesNo => 0x00000004u32 // MB_YESNO
+		.YesNoCancel => 0x00000003u32 // MB_YESNOCANCEL
+	}
+	flags |= match kind {
+		.Error => 0x00000010u32 // MB_ICONERROR
+		.Question => 0x00000020u32 // MB_ICONQUESTION
+		.Warning => 0x00000030u32 // MB_ICONWARNING
+		.Info => 0x00000040u32 // MB_ICONINFORMATION
+	}
+	if defaultButton == 0 {
+		match buttons {
+			.OkCancel => flags |= 0x00000100u32 // MB_DEFBUTTON2 (Cancel)
+			.YesNo => flags |= 0x00000100u32 // MB_DEFBUTTON2 (No)
+			.YesNoCancel => flags |= 0x00000200u32 // MB_DEFBUTTON3 (Cancel)
+			.Ok => {}
+		}
+	} else if defaultButton == 2 {
+		match buttons {
+			.YesNoCancel => flags |= 0x00000100u32 // MB_DEFBUTTON2 (No)
+			_ => {}
+		}
+	}
+	flags
+}
+
+/// Maps Win32 `MessageBoxW` return codes (`IDOK=1, IDCANCEL=2, IDYES=6, IDNO=7`) to `DialogButton`.
+pub fun MapWin32MessageBoxResult(rc: I32, buttons: MessageButtons) -> DialogButton {
+	if rc == 1 {
+		return .Ok
+	}
+	if rc == 6 {
+		return .Yes
+	}
+	if rc == 7 {
+		return .No
+	}
+	if rc == 2 {
+		return .Cancel
+	}
+	match buttons {
+		.Ok => .Ok
+		.OkCancel => .Cancel
+		.YesNo => .No
+		.YesNoCancel => .Cancel
+	}
+}
+
+/// C ABI layout matching Win32 `OPENFILENAMEW` (`commdlg.h`).
+@ReprC
+pub struct OpenFileNameW {
+	pub lStructSize: U32
+	pub hwndOwner: ?*ffi.CVoid
+	pub hInstance: ?*ffi.CVoid
+	pub lpstrFilter: ?*U16
+	pub lpstrCustomFilter: ?*U16
+	pub nMaxCustFilter: U32
+	pub nFilterIndex: U32
+	pub lpstrFile: ?*U16
+	pub nMaxFile: U32
+	pub lpstrFileTitle: ?*U16
+	pub nMaxFileTitle: U32
+	pub lpstrInitialDir: ?*U16
+	pub lpstrTitle: ?*U16
+	pub flags: U32
+	pub nFileOffset: U16
+	pub nFileExtension: U16
+	pub lpstrDefExt: ?*U16
+	pub lCustData: ISize
+	pub lpfnHook: ?*ffi.CVoid
+	pub lpTemplateName: ?*U16
+	pub pvReserved: ?*ffi.CVoid
+	pub dwReserved: U32
+	pub flagsEx: U32
+}
+
+/// C ABI layout matching Win32 `NOTIFYICONDATAW` (`shellapi.h`, V3 / Vista+ layout).
+@ReprC
+pub struct NotifyIconDataW {
+	pub cbSize: U32
+	pub hWnd: ?*ffi.CVoid
+	pub uID: U32
+	pub uFlags: U32
+	pub uCallbackMessage: U32
+	pub hIcon: ?*ffi.CVoid
+	pub szTip: Array[U16, 128]
+	pub dwState: U32
+	pub dwStateMask: U32
+	pub szInfo: Array[U16, 256]
+	pub uTimeoutOrVersion: U32
+	pub szInfoTitle: Array[U16, 64]
+	pub dwInfoFlags: U32
+	pub guidItem: Array[U8, 16]
+	pub hBalloonIcon: ?*ffi.CVoid
+}
+
+/// Returns `SizeOf[OpenFileNameW]()` (152 bytes on 64-bit targets, 88 bytes on 32-bit targets).
+pub fun OpenFileNameWSize() -> I64 {
+	SizeOf[OpenFileNameW]()
+}
+
+/// Returns `SizeOf[NotifyIconDataW]()` (976 bytes on 64-bit targets).
+pub fun NotifyIconDataWSize() -> I64 {
+	SizeOf[NotifyIconDataW]()
+}
+
+/// Copies a UTF-8 string as NUL-terminated UTF-16LE into a 64-unit Win32 wide buffer (truncating safely).
+pub fun CopyUtf16ToBuf64(s: String) -> Array[U16, 64] {
+	var out: Array[U16, 64] = Array.Zero()
+	let enc = EncodeUtf16LeNul(s)
+	let maxCopy = if enc.Len() - 1 < 63 {
+		enc.Len() - 1
+	} else {
+		63
+	}
+	var i: I64 = 0
+	for i < maxCopy {
+		out[i] = enc[i]
+		i += 1
+	}
+	out
+}
+
+/// Copies a UTF-8 string as NUL-terminated UTF-16LE into a 128-unit Win32 wide buffer (truncating safely).
+pub fun CopyUtf16ToBuf128(s: String) -> Array[U16, 128] {
+	var out: Array[U16, 128] = Array.Zero()
+	let enc = EncodeUtf16LeNul(s)
+	let maxCopy = if enc.Len() - 1 < 127 {
+		enc.Len() - 1
+	} else {
+		127
+	}
+	var i: I64 = 0
+	for i < maxCopy {
+		out[i] = enc[i]
+		i += 1
+	}
+	out
+}
+
+/// Copies a UTF-8 string as NUL-terminated UTF-16LE into a 256-unit Win32 wide buffer (truncating safely).
+pub fun CopyUtf16ToBuf256(s: String) -> Array[U16, 256] {
+	var out: Array[U16, 256] = Array.Zero()
+	let enc = EncodeUtf16LeNul(s)
+	let maxCopy = if enc.Len() - 1 < 255 {
+		enc.Len() - 1
+	} else {
+		255
+	}
+	var i: I64 = 0
+	for i < maxCopy {
+		out[i] = enc[i]
+		i += 1
+	}
+	out
+}

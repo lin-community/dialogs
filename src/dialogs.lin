@@ -55,11 +55,7 @@ fun FreeCPatterns(arr: CPatternArray) {
 	}
 }
 
-/// Opens a native single-file chooser dialog.
-///
-/// Returns `.Ok(.Some(path))` when a file is selected, `.Ok(.None)` if the user cancelled,
-/// or `.Err(.LibraryNotFound)` if `libtinyfiledialogs` is unavailable on the host.
-pub fun OpenFile(opts: OpenFileOptions) -> ?String ! DialogError {
+fun RunTinyfdOpenFileRaw(opts: OpenFileOptions, allowMultiple: Bool) -> ?String ! DialogError {
 	try opts.Validate()
 	let api = try LoadTinyfdApi("")
 
@@ -97,8 +93,9 @@ pub fun OpenFile(opts: OpenFileOptions) -> ?String ! DialogError {
 	}
 
 	let openFn = api.openFileDialog
+	let multiFlag: I32 = if allowMultiple { 1 } else { 0 }
 	// SAFETY: openFn was resolved from tinyfiledialogs with matching C ABI; all C strings and pattern pointers stay valid for the call.
-	let resPtr = unsafe openFn.Call(cTitle, cDef, cPats.count, cPats.ptr, cDescOpt, 0)
+	let resPtr = unsafe openFn.Call(cTitle, cDef, cPats.count, cPats.ptr, cDescOpt, multiFlag)
 	match resPtr {
 		.Some(p) => {
 			// SAFETY: tinyfiledialogs returns a valid NUL-terminated C string when non-NULL.
@@ -108,55 +105,20 @@ pub fun OpenFile(opts: OpenFileOptions) -> ?String ! DialogError {
 	}
 }
 
+/// Opens a native single-file chooser dialog.
+///
+/// Returns `.Ok(.Some(path))` when a file is selected, `.Ok(.None)` if the user cancelled,
+/// or `.Err(.LibraryNotFound)` if `libtinyfiledialogs` is unavailable on the host.
+pub fun OpenFile(opts: OpenFileOptions) -> ?String ! DialogError {
+	RunTinyfdOpenFileRaw(opts, false)
+}
+
 /// Opens a native multi-file chooser dialog.
 ///
 /// Returns an empty list when the user cancels, or a list of selected paths.
 pub fun OpenFiles(opts: OpenFileOptions) -> List[String] ! DialogError {
-	try opts.Validate()
-	let api = try LoadTinyfdApi("")
-
-	let title = SanitizeDialogText(opts.title)
-	let defPath = NormalizePath(opts.defaultPath, HostOsName())
-	let patterns = FormatFilterPatterns(opts.filters)
-	let desc = SanitizeDialogText(FormatFilterDescription(opts.filters, opts.filterDescription))
-
-	let cTitle = try ToCStringOrErr(title)
-	defer {
-		// SAFETY: cTitle was allocated by sffi.ToCString and is freed once on scope exit.
-		unsafe alloc.Free(cTitle as *ffi.CVoid)
-	}
-	let cDef = try ToCStringOrErr(defPath)
-	defer {
-		// SAFETY: cDef was allocated by sffi.ToCString and is freed once on scope exit.
-		unsafe alloc.Free(cDef as *ffi.CVoid)
-	}
-
-	let cPats = AllocCPatterns(patterns)
-	defer {
-		FreeCPatterns(cPats)
-	}
-
-	let cDescOpt: ?*U8 = if desc.Len() > 0 {
-		sffi.ToCString(desc)
-	} else {
-		.None
-	}
-	defer {
-		if let .Some(p) = cDescOpt {
-			// SAFETY: p was allocated by sffi.ToCString and is freed once on scope exit.
-			unsafe alloc.Free(p as *ffi.CVoid)
-		}
-	}
-
-	let openFn = api.openFileDialog
-	// SAFETY: openFn was resolved from tinyfiledialogs with matching C ABI; all C strings and pattern pointers stay valid for the call.
-	let resPtr = unsafe openFn.Call(cTitle, cDef, cPats.count, cPats.ptr, cDescOpt, 1)
-	match resPtr {
-		.Some(p) => {
-			// SAFETY: tinyfiledialogs returns a valid NUL-terminated C string when non-NULL.
-			let raw = unsafe sffi.StringFromC(p)
-			.Ok(SplitMultiPaths(raw))
-		}
+	match try RunTinyfdOpenFileRaw(opts, true) {
+		.Some(raw) => .Ok(SplitMultiPaths(raw))
 		.None => .Ok([])
 	}
 }
@@ -352,6 +314,13 @@ pub fun InputBox(opts: InputBoxOptions) -> ?String ! DialogError {
 		}
 		.None => .Ok(.None)
 	}
+}
+
+/// Opens a native masked password prompt dialog (passes `NULL` `aDefaultInput` to `tinyfd_inputBox`).
+///
+/// Returns `.Ok(.Some(password))` on submit, or `.Ok(.None)` if cancelled.
+pub fun PasswordBox(opts: InputBoxOptions) -> ?String ! DialogError {
+	InputBox(opts.WithPassword(true))
 }
 
 /// Opens a native color picker dialog.

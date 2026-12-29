@@ -48,3 +48,44 @@ fun BenchTrayConfigValidation(b: ^testing.Bench) {
 		b.Keep(ok + ids.Len())
 	}
 }
+
+@Bench
+fun BenchAppleScriptEscapingAndArgv(b: ^testing.Bench) {
+	let opts = OpenFileOptions.New()
+		.WithTitle(#"Open "; do shell script "id""#)
+		.WithDefaultPath("/tmp/demo")
+		.AddFilter(FileFilter.New("Images", ["png", "jpg", "webp"]))
+	b.Iter { =>
+		let esc = EscapeAppleScriptString(opts.title)
+		let argv = BuildMacosOpenFileArgv(opts, true)
+		b.Keep(esc.Len() + argv[1].Len())
+	}
+}
+
+@Bench
+fun BenchUtf16LeEncoding(b: ^testing.Bench) {
+	let text = "Save Export — 世界 🚀 report.csv"
+	b.Iter { =>
+		let enc = EncodeUtf16LeNul(text)
+		b.Keep(enc.Len())
+	}
+}
+
+@Bench
+fun BenchMockDialogBackendDispatch(b: ^testing.Bench) {
+	let mock = MockDialogBackend.New()
+	mock.SetOpenFileResponse(.Some("/tmp/file.txt"))
+	let opts = OpenFileOptions.New().WithTitle("Bench Open")
+	let backend: dyn DialogBackend = mock
+	b.Iter { =>
+		let n = match backend.OpenFile(opts) {
+			.Ok(opt) => match opt {
+				.Some(p) => p.Len()
+				.None => 0
+			}
+			.Err(_) => 0
+		}
+		mock.Reset()
+		b.Keep(n)
+	}
+}

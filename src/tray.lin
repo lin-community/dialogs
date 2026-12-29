@@ -5,6 +5,50 @@ import core.alloc
 import std.ffi as sffi
 
 const MAX_TRAY_MENU_DEPTH: I64 = 8
+const TRAY_EVENT_QUEUE_CAP: I64 = 64
+
+/// Unmanaged ring buffer written by the `@NoGC` C menu callback trampoline and drained from Lin.
+@ReprC
+struct CTrayEventQueue {
+	head: I64
+	tail: I64
+	count: I64
+	dropped: I64
+	slots: Array[I64, 64]
+}
+
+/// Unmanaged per-item context pointer attached to `CTrayMenu.context`.
+@ReprC
+struct CTrayClickCtx {
+	queue: *CTrayEventQueue
+	itemIndex: I64
+}
+
+/// Bare C ABI callback invoked by `libtray` when a menu item is clicked.
+@NoGC
+fun TrayMenuCallbackTrampoline(menu: *CTrayMenu) {
+	if unsafe { menu as USize == 0usize } {
+		return
+	}
+	let rawCtx = unsafe { (*menu).context }
+	match rawCtx {
+		.Some(p) => {
+			let ctx = p as *CTrayClickCtx
+			unsafe {
+				let q = (*ctx).queue
+				if (*q).count < TRAY_EVENT_QUEUE_CAP {
+					let tail = (*q).tail
+					(*q).slots[tail] = (*ctx).itemIndex
+					(*q).tail = (tail + 1) % TRAY_EVENT_QUEUE_CAP
+					(*q).count += 1
+				} else {
+					(*q).dropped += 1
+				}
+			}
+		}
+		.None => {}
+	}
+}
 
 /// C ABI layout matching `struct tray_menu` in `tray.h`.
 @ReprC
@@ -301,13 +345,41 @@ def TrayConfig {
 	}
 }
 
+fun UpdateItemLabelRecursive(items: List[TrayMenuItem], id: String, label: String) -> Bool {
+	var i: I64 = 0
+	for i < items.Len() {
+		var it = items[i]
+		if !it.isSeparator && it.id == id {
+			it.label = label
+			items[i] = it
+			return true
+		}
+		if it.children.Len() > 0 {
+			if UpdateItemLabelRecursive(it.children, id, label) {
+				items[i] = it
+				return true
+			}
+		}
+		i += 1
+	}
+	false
+}
+
 /// Manages unmanaged C allocations for a marshaled `CTray` tree so every allocation is freed cleanly.
 struct NativeTrayBuffer {
 	cTray: *CTray
+	eventQueue: *CTrayEventQueue
+	itemIds: List[String]
 	allocs: List[*ffi.CVoid]
 }
 
-fun AllocCMenuArray(items: List[TrayMenuItem], allocs: List[*ffi.CVoid]) -> *CTrayMenu {
+fun AllocCMenuArray(
+	items: List[TrayMenuItem],
+	eventQueue: *CTrayEventQueue,
+	itemIds: List[String],
+	cbPtr: *ffi.CVoid,
+	allocs: List[*ffi.CVoid],
+) -> *CTrayMenu {
 	let count = items.Len() + 1 // null-terminated sentinel entry
 	let elemSize = SizeOf[CTrayMenu]()
 	// SAFETY: Allocates count * SizeOf[CTrayMenu]() bytes (count >= 1), tracked in allocs for cleanup in FreeNativeTrayBuffer.
@@ -325,11 +397,26 @@ fun AllocCMenuArray(items: List[TrayMenuItem], allocs: List[*ffi.CVoid]) -> *CTr
 		}
 		allocs.Push(cText as *ffi.CVoid)
 		let subPtr: ?*CTrayMenu = if it.children.Len() > 0 {
-			.Some(AllocCMenuArray(it.children, allocs))
+			.Some(AllocCMenuArray(it.children, eventQueue, itemIds, cbPtr, allocs))
 		} else {
 			.None
 		}
-		// SAFETY: i < items.Len() < count, so arr[i] is within the allocated CTrayMenu buffer; cText and subPtr stay live in allocs.
+		var itemCb: ?*ffi.CVoid = .None
+		var itemCtx: ?*ffi.CVoid = .None
+		if !it.isSeparator {
+			let idx = itemIds.Len()
+			itemIds.Push(it.id)
+			// SAFETY: Allocates one CTrayClickCtx tracked in allocs; eventQueue outlives all items in the same NativeTrayBuffer.
+			let rawCtx = (unsafe alloc.Alloc[U8](SizeOf[CTrayClickCtx]())) as *ffi.CVoid
+			allocs.Push(rawCtx)
+			let ctxPtr = rawCtx as *CTrayClickCtx
+			unsafe {
+				ctxPtr[0] = CTrayClickCtx{ queue: eventQueue; itemIndex: idx }
+			}
+			itemCb = .Some(cbPtr)
+			itemCtx = .Some(rawCtx)
+		}
+		// SAFETY: i < items.Len() < count, so arr[i] is within the allocated CTrayMenu buffer; cText, ctx, and subPtr stay live in allocs.
 		unsafe {
 			arr[i] = CTrayMenu{
 				text: .Some(cText)
@@ -343,19 +430,51 @@ fun AllocCMenuArray(items: List[TrayMenuItem], allocs: List[*ffi.CVoid]) -> *CTr
 				} else {
 					0 as ffi.CInt
 				}
-				cb: .None
-				context: .None
+				cb: itemCb
+				context: itemCtx
 				submenu: subPtr
 			}
 		}
 		i += 1
 	}
-	// Sentinel entry (zero-initialized by AllocBytes, text = None).
+	// Sentinel entry (zero-initialized by Alloc, text = None).
 	arr
+}
+
+fun DrainNativeTrayEvents(buf: NativeTrayBuffer, out: List[String]) {
+	let q = buf.eventQueue
+	// SAFETY: buf.eventQueue is valid for the lifetime of buf; drained on the owning caller thread.
+	unsafe {
+		for (*q).count > 0 {
+			let head = (*q).head
+			let idx = (*q).slots[head]
+			(*q).head = (head + 1) % TRAY_EVENT_QUEUE_CAP
+			(*q).count -= 1
+			if idx >= 0 && idx < buf.itemIds.Len() {
+				out.Push(buf.itemIds[idx])
+			}
+		}
+	}
 }
 
 fun BuildNativeTrayBuffer(cfg: TrayConfig) -> NativeTrayBuffer {
 	let allocs: List[*ffi.CVoid] = []
+	let itemIds: List[String] = []
+	// SAFETY: Allocates SizeOf[CTrayEventQueue]() bytes (zero-initialized by alloc.Alloc), tracked in allocs for cleanup.
+	let rawQueue = (unsafe alloc.Alloc[U8](SizeOf[CTrayEventQueue]())) as *ffi.CVoid
+	allocs.Push(rawQueue)
+	let eventQueue = rawQueue as *CTrayEventQueue
+	unsafe {
+		eventQueue[0] = CTrayEventQueue{
+			head: 0
+			tail: 0
+			count: 0
+			dropped: 0
+			slots: Array.Zero()
+		}
+	}
+	let cbPtr = ffi.CFunc[(*CTrayMenu) -> Unit].Of(TrayMenuCallbackTrampoline).Addr() as *ffi.CVoid
+
 	// SAFETY: Allocates SizeOf[CTray]() bytes, tracked in allocs for cleanup in FreeNativeTrayBuffer.
 	let rawTray = (unsafe alloc.Alloc[U8](SizeOf[CTray]())) as *ffi.CVoid
 	allocs.Push(rawTray)
@@ -366,12 +485,17 @@ fun BuildNativeTrayBuffer(cfg: TrayConfig) -> NativeTrayBuffer {
 		.None => panic "tray icon path contains interior NUL byte"
 	}
 	allocs.Push(cIcon as *ffi.CVoid)
-	let cMenu = AllocCMenuArray(cfg.menu, allocs)
+	let cMenu = AllocCMenuArray(cfg.menu, eventQueue, itemIds, cbPtr, allocs)
 	// SAFETY: cTray points to a freshly allocated CTray buffer; cIcon and cMenu remain valid in allocs until FreeNativeTrayBuffer.
 	unsafe {
 		cTray[0] = CTray{ icon: .Some(cIcon); menu: .Some(cMenu) }
 	}
-	NativeTrayBuffer{ cTray: cTray; allocs: allocs }
+	NativeTrayBuffer{
+		cTray: cTray
+		eventQueue: eventQueue
+		itemIds: itemIds
+		allocs: allocs
+	}
 }
 
 fun FreeNativeTrayBuffer(buf: NativeTrayBuffer) {
@@ -389,6 +513,8 @@ pub struct TrayIcon {
 	nativeActive: Bool
 	api: ?^TrayApi
 	nativeBuf: ?NativeTrayBuffer
+	menuHandler: ?((String) -> Unit)
+	pendingEvents: List[String]
 }
 
 def TrayIcon {
@@ -402,7 +528,27 @@ def TrayIcon {
 			nativeActive: false
 			api: .None
 			nativeBuf: .None
+			menuHandler: .None
+			pendingEvents: []
 		})
+	}
+
+	/// Registers a callback invoked with the clicked menu item ID during `Loop()`.
+	pub fun OnMenuClick(var self, handler: (String) -> Unit) {
+		self.menuHandler = .Some(handler)
+	}
+
+	/// Drains and returns all queued menu item IDs clicked since the previous poll.
+	pub fun PollEvents(var self) -> List[String] {
+		if let .Some(buf) = self.nativeBuf {
+			DrainNativeTrayEvents(buf, self.pendingEvents)
+		}
+		if self.pendingEvents.Len() == 0 {
+			return []
+		}
+		let out = self.pendingEvents
+		self.pendingEvents = []
+		out
 	}
 
 	/// Returns the current `TrayConfig` snapshot.
@@ -449,6 +595,22 @@ def TrayIcon {
 		UpdateItemFlagRecursive(self.config.menu, id, false, false, disabled)
 	}
 
+	/// Updates the label text of menu item `id` in the model, returning `true` if found.
+	pub fun SetItemLabel(var self, id: String, label: String) -> Bool ! DialogError {
+		if HasNulByte(label) || TrimAscii(label).Len() == 0 || label == "-" {
+			return .Err(DialogError.InvalidMenu("tray menu item label must be non-empty, NUL-free, and not '-'"))
+		}
+		.Ok(UpdateItemLabelRecursive(self.config.menu, id, label))
+	}
+
+	/// Replaces the entire tray menu tree after validation (call `Update()` to push to native tray).
+	pub fun SetMenu(var self, items: List[TrayMenuItem]) -> Unit ! DialogError {
+		let nextCfg = self.config.WithMenu(items)
+		try nextCfg.Validate()
+		self.config = nextCfg
+		.Ok(.())
+	}
+
 	/// Dynamically loads `libtray` and initializes the native OS tray icon.
 	///
 	/// Returns `.Err(.LibraryNotFound)` cleanly when `libtray` is not installed.
@@ -488,6 +650,7 @@ def TrayIcon {
 		// SAFETY: updFn was resolved from libtray with matching C ABI; nextBuf.cTray stays live across the call and replaces self.nativeBuf.
 		unsafe updFn.Call(nextBuf.cTray as *ffi.CVoid)
 		if let .Some(oldBuf) = self.nativeBuf {
+			DrainNativeTrayEvents(oldBuf, self.pendingEvents)
 			FreeNativeTrayBuffer(oldBuf)
 		}
 		self.nativeBuf = .Some(nextBuf)
@@ -495,6 +658,7 @@ def TrayIcon {
 	}
 
 	/// Runs one iteration of the native tray event loop (`blocking = false` for non-blocking poll).
+	/// Dispatches any clicked menu item IDs to the handler registered via `OnMenuClick`.
 	/// Returns `true` while the tray remains running, or `false` when exiting.
 
 	pub fun Loop(var self, blocking: Bool) -> Bool ! DialogError {
@@ -509,6 +673,18 @@ def TrayIcon {
 		let flag: I32 = if blocking { 1 } else { 0 }
 		// SAFETY: loopFn was resolved from libtray with matching C ABI and native tray is initialized.
 		let rc = unsafe loopFn.Call(flag)
+		if let .Some(buf) = self.nativeBuf {
+			DrainNativeTrayEvents(buf, self.pendingEvents)
+		}
+		if let .Some(handler) = self.menuHandler {
+			let events = self.pendingEvents
+			self.pendingEvents = []
+			var i: I64 = 0
+			for i < events.Len() {
+				handler(events[i])
+				i += 1
+			}
+		}
 		.Ok(rc == 0)
 	}
 
@@ -524,6 +700,7 @@ def TrayIcon {
 			self.nativeActive = false
 		}
 		if let .Some(buf) = self.nativeBuf {
+			DrainNativeTrayEvents(buf, self.pendingEvents)
 			FreeNativeTrayBuffer(buf)
 			self.nativeBuf = .None
 		}

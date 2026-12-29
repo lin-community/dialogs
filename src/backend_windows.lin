@@ -1,0 +1,313 @@
+//! Zero-external-DLL Windows native dialog backend using Win32 system DLLs via `dynload`.
+
+@file:When(BuildTarget.OS == .Windows)
+
+import core.ffi
+import dynload
+
+const OFN_PATHMUSTEXIST: U32 = 0x00000800u32
+const OFN_FILEMUSTEXIST: U32 = 0x00001000u32
+const OFN_OVERWRITEPROMPT: U32 = 0x00000002u32
+const OFN_ALLOWMULTISELECT: U32 = 0x00000200u32
+const OFN_EXPLORER: U32 = 0x00080000u32
+const OFN_NOCHANGEDIR: U32 = 0x00000008u32
+
+const NIM_ADD: U32 = 0x00000000u32
+const NIM_DELETE: U32 = 0x00000002u32
+const NIF_TIP: U32 = 0x00000004u32
+const NIF_INFO: U32 = 0x00000010u32
+const NIIF_INFO: U32 = 0x00000001u32
+const NIIF_WARNING: U32 = 0x00000002u32
+const NIIF_ERROR: U32 = 0x00000003u32
+
+struct Win32DialogApi {
+	messageBoxW: ffi.CFunc[(?*ffi.CVoid, *U16, *U16, U32) -> I32]
+	messageBeep: ?ffi.CFunc[(U32) -> I32]
+	getOpenFileNameW: ffi.CFunc[(*OpenFileNameW) -> I32]
+	getSaveFileNameW: ffi.CFunc[(*OpenFileNameW) -> I32]
+	shellNotifyIconW: ffi.CFunc[(U32, *NotifyIconDataW) -> I32]
+}
+
+fun LoadWin32DialogApi() -> ^Win32DialogApi ! DialogError {
+	let user32 = match dynload.Open("user32.dll") {
+		.Ok(h) => h
+		.Err(e) => return .Err(DialogError.LibraryNotFound("user32.dll: " + e.message))
+	}
+	let comdlg32 = match dynload.Open("comdlg32.dll") {
+		.Ok(h) => h
+		.Err(e) => return .Err(DialogError.LibraryNotFound("comdlg32.dll: " + e.message))
+	}
+	let shell32 = match dynload.Open("shell32.dll") {
+		.Ok(h) => h
+		.Err(e) => return .Err(DialogError.LibraryNotFound("shell32.dll: " + e.message))
+	}
+
+	let pMsgBox = match dynload.Sym(user32, "MessageBoxW") {
+		.Ok(s) => s
+		.Err(e) => return .Err(DialogError.SymbolNotFound(e.message))
+	}
+	let pBeep: ?ffi.CFunc[(U32) -> I32] = match dynload.Sym(user32, "MessageBeep") {
+		.Ok(s) => .Some(s.AsFunc[(U32) -> I32]())
+		.Err(_) => .None
+	}
+	let pOpen = match dynload.Sym(comdlg32, "GetOpenFileNameW") {
+		.Ok(s) => s
+		.Err(e) => return .Err(DialogError.SymbolNotFound(e.message))
+	}
+	let pSave = match dynload.Sym(comdlg32, "GetSaveFileNameW") {
+		.Ok(s) => s
+		.Err(e) => return .Err(DialogError.SymbolNotFound(e.message))
+	}
+	let pNotify = match dynload.Sym(shell32, "Shell_NotifyIconW") {
+		.Ok(s) => s
+		.Err(e) => return .Err(DialogError.SymbolNotFound(e.message))
+	}
+
+	.Ok(box Win32DialogApi{
+		messageBoxW: pMsgBox.AsFunc[(?*ffi.CVoid, *U16, *U16, U32) -> I32]()
+		messageBeep: pBeep
+		getOpenFileNameW: pOpen.AsFunc[(*OpenFileNameW) -> I32]()
+		getSaveFileNameW: pSave.AsFunc[(*OpenFileNameW) -> I32]()
+		shellNotifyIconW: pNotify.AsFunc[(U32, *NotifyIconDataW) -> I32]()
+	})
+}
+
+/// Windows native dialog backend backed directly by `user32.dll`, `comdlg32.dll`, and `shell32.dll`.
+pub struct WindowsNativeBackend {}
+
+def WindowsNativeBackend {
+	pub fun New() -> WindowsNativeBackend {
+		WindowsNativeBackend{}
+	}
+}
+
+/// Returns the default zero-DLL native backend for Windows.
+pub fun PlatformNativeBackend() -> dyn DialogBackend {
+	WindowsNativeBackend.New()
+}
+
+fun RunWin32OpenFileBuffer(
+	title: String,
+	initialDir: String,
+	defaultName: String,
+	filters: List[FileFilter],
+	allowMultiple: Bool,
+	isSave: Bool,
+) -> List[String] ! DialogError {
+	let api = try LoadWin32DialogApi()
+	let maxUnits: I64 = if allowMultiple { 32768 } else { 4096 }
+	let fileBuf = List[U16].WithCapacity(maxUnits)
+	var i: I64 = 0
+	for i < maxUnits {
+		fileBuf.Push(0u16)
+		i += 1
+	}
+	if defaultName.Len() > 0 {
+		let nameW = EncodeUtf16LeNul(defaultName)
+		var k: I64 = 0
+		for k < nameW.Len() && k < maxUnits - 1 {
+			fileBuf[k] = nameW[k]
+			k += 1
+		}
+	}
+	let titleW = EncodeUtf16LeNul(title)
+	let initDirW = EncodeUtf16LeNul(initialDir)
+	let filterW = BuildWin32FilterBuffer(filters)
+	let hasDir = initialDir.Len() > 0
+	let hasFilter = filterW.Len() > 0
+
+	var flags: U32 = OFN_EXPLORER | OFN_NOCHANGEDIR
+	if isSave {
+		flags |= OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST
+	} else {
+		flags |= OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST
+		if allowMultiple {
+			flags |= OFN_ALLOWMULTISELECT
+		}
+	}
+
+	let ok = fixed (fileBuf, titleW, initDirW, filterW) {
+		var ofn = OpenFileNameW{
+			lStructSize: SizeOf[OpenFileNameW]() as U32
+			hwndOwner: .None
+			hInstance: .None
+			lpstrFilter: if hasFilter {
+				.Some(unsafe filterW.AsPtr())
+			} else {
+				.None
+			}
+			lpstrCustomFilter: .None
+			nMaxCustFilter: 0u32
+			nFilterIndex: if hasFilter { 1u32 } else { 0u32 }
+			lpstrFile: .Some(unsafe fileBuf.AsPtr())
+			nMaxFile: maxUnits as U32
+			lpstrFileTitle: .None
+			nMaxFileTitle: 0u32
+			lpstrInitialDir: if hasDir {
+				.Some(unsafe initDirW.AsPtr())
+			} else {
+				.None
+			}
+			lpstrTitle: .Some(unsafe titleW.AsPtr())
+			flags: flags
+			nFileOffset: 0u16
+			nFileExtension: 0u16
+			lpstrDefExt: .None
+			lCustData: 0 as ISize
+			lpfnHook: .None
+			lpTemplateName: .None
+			pvReserved: .None
+			dwReserved: 0u32
+			flagsEx: 0u32
+		}
+		if isSave {
+			let saveFn = api.getSaveFileNameW
+			unsafe saveFn.Call(&ofn)
+		} else {
+			let openFn = api.getOpenFileNameW
+			unsafe openFn.Call(&ofn)
+		}
+	}
+	if ok == 0 {
+		return .Ok([])
+	}
+	if allowMultiple {
+		.Ok(SplitWin32MultiPaths(fileBuf.AsSlice()))
+	} else {
+		let path = DecodeUtf16LeNul(fileBuf.AsSlice())
+		if path.Len() == 0 {
+			.Ok([])
+		} else {
+			.Ok([path])
+		}
+	}
+}
+
+/// Posts a Win32 toast/balloon notification via `shell32.dll` `Shell_NotifyIconW`.
+pub fun ShowWin32TrayNotify(title: String, message: String, kind: MessageBoxKind) -> Unit ! DialogError {
+	let api = try LoadWin32DialogApi()
+	let infoFlags: U32 = match kind {
+		.Error => NIIF_ERROR
+		.Warning => NIIF_WARNING
+		.Info => NIIF_INFO
+		.Question => NIIF_INFO
+	}
+	var nid = NotifyIconDataW{
+		cbSize: SizeOf[NotifyIconDataW]() as U32
+		hWnd: .None
+		uID: 1u32
+		uFlags: NIF_TIP | NIF_INFO
+		uCallbackMessage: 0u32
+		hIcon: .None
+		szTip: CopyUtf16ToBuf128(title)
+		dwState: 0u32
+		dwStateMask: 0u32
+		szInfo: CopyUtf16ToBuf256(message)
+		uTimeoutOrVersion: 5000u32
+		szInfoTitle: CopyUtf16ToBuf64(title)
+		dwInfoFlags: infoFlags
+		guidItem: Array.Zero()
+		hBalloonIcon: .None
+	}
+	let notifyFn = api.shellNotifyIconW
+	let rc = unsafe notifyFn.Call(NIM_ADD, &nid)
+	if rc == 0 {
+		return .Err(DialogError.BackendFailed("Shell_NotifyIconW(NIM_ADD) returned 0"))
+	}
+	_ = unsafe notifyFn.Call(NIM_DELETE, &nid)
+	.Ok(.())
+}
+
+def WindowsNativeBackend: DialogBackend {
+	pub fun Name(self) -> String {
+		"windows-win32"
+	}
+
+	pub fun OpenFile(self, opts: OpenFileOptions) -> ?String ! DialogError {
+		try opts.Validate()
+		let paths = try RunWin32OpenFileBuffer(
+			opts.title,
+			NormalizePath(opts.defaultPath, "windows"),
+			"",
+			opts.filters,
+			false,
+			false,
+		)
+		if paths.Len() == 0 {
+			.Ok(.None)
+		} else {
+			.Ok(.Some(paths[0]))
+		}
+	}
+
+	pub fun OpenFiles(self, opts: OpenFileOptions) -> List[String] ! DialogError {
+		try opts.Validate()
+		RunWin32OpenFileBuffer(opts.title, NormalizePath(opts.defaultPath, "windows"), "", opts.filters, true, false)
+	}
+
+	pub fun SaveFile(self, opts: SaveFileOptions) -> ?String ! DialogError {
+		try opts.Validate()
+		let paths = try RunWin32OpenFileBuffer(
+			opts.title,
+			NormalizePath(opts.defaultPath, "windows"),
+			opts.defaultFileName,
+			opts.filters,
+			false,
+			true,
+		)
+		if paths.Len() == 0 {
+			.Ok(.None)
+		} else {
+			.Ok(.Some(paths[0]))
+		}
+	}
+
+	pub fun SelectFolder(self, opts: FolderOptions) -> ?String ! DialogError {
+		try opts.Validate()
+		.Err(DialogError.UnsupportedPlatform("SelectFolder requires tinyfiledialogs on Windows fallback backend"))
+	}
+
+	pub fun MessageBox(self, opts: MessageBoxOptions) -> DialogButton ! DialogError {
+		try opts.Validate()
+		let api = try LoadWin32DialogApi()
+		let titleW = EncodeUtf16LeNul(opts.title)
+		let msgW = EncodeUtf16LeNul(opts.message)
+		let flags = BuildWin32MessageBoxFlags(opts.kind, opts.buttons, opts.defaultButton)
+		let msgFn = api.messageBoxW
+		let rc = fixed (titleW, msgW) {
+			unsafe msgFn.Call(.None, msgW.AsPtr(), titleW.AsPtr(), flags)
+		}
+		.Ok(MapWin32MessageBoxResult(rc, opts.buttons))
+	}
+
+	pub fun InputBox(self, opts: InputBoxOptions) -> ?String ! DialogError {
+		try opts.Validate()
+		.Err(DialogError.UnsupportedPlatform("InputBox requires tinyfiledialogs on Windows fallback backend"))
+	}
+
+	pub fun PasswordBox(self, opts: InputBoxOptions) -> ?String ! DialogError {
+		try opts.Validate()
+		.Err(DialogError.UnsupportedPlatform("PasswordBox requires tinyfiledialogs on Windows fallback backend"))
+	}
+
+	pub fun ColorChooser(self, opts: ColorChooserOptions) -> ?ColorRgb ! DialogError {
+		try opts.Validate()
+		.Err(DialogError.UnsupportedPlatform("ColorChooser requires tinyfiledialogs on Windows fallback backend"))
+	}
+
+	pub fun Notify(self, opts: NotifyOptions) -> Unit ! DialogError {
+		try opts.Validate()
+		ShowWin32TrayNotify(opts.title, opts.message, opts.kind)
+	}
+
+	pub fun Beep(self) -> Unit ! DialogError {
+		let api = try LoadWin32DialogApi()
+		match api.messageBeep {
+			.Some(beepFn) => {
+				_ = unsafe beepFn.Call(0u32)
+				.Ok(.())
+			}
+			.None => .Err(DialogError.SymbolNotFound("user32.dll does not export MessageBeep"))
+		}
+	}
+}

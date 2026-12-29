@@ -1,0 +1,72 @@
+//! Unsupported-platform fallback stub backend.
+
+@file:When(BuildTarget.OS != .MacOS && BuildTarget.OS != .Windows && BuildTarget.OS != .Linux)
+
+/// Fallback stub backend for targets without a native desktop dialog shell.
+pub struct UnsupportedNativeBackend {}
+
+def UnsupportedNativeBackend {
+	pub fun New() -> UnsupportedNativeBackend {
+		UnsupportedNativeBackend{}
+	}
+}
+
+/// Returns the default native backend stub on unsupported platforms.
+pub fun PlatformNativeBackend() -> dyn DialogBackend {
+	UnsupportedNativeBackend.New()
+}
+
+def UnsupportedNativeBackend: DialogBackend {
+	pub fun Name(self) -> String {
+		"unsupported"
+	}
+
+	pub fun OpenFile(self, opts: OpenFileOptions) -> ?String ! DialogError {
+		try opts.Validate()
+		.Err(DialogError.UnsupportedPlatform("no native dialog backend for this OS"))
+	}
+
+	pub fun OpenFiles(self, opts: OpenFileOptions) -> List[String] ! DialogError {
+		try opts.Validate()
+		.Err(DialogError.UnsupportedPlatform("no native dialog backend for this OS"))
+	}
+
+	pub fun SaveFile(self, opts: SaveFileOptions) -> ?String ! DialogError {
+		try opts.Validate()
+		.Err(DialogError.UnsupportedPlatform("no native dialog backend for this OS"))
+	}
+
+	pub fun SelectFolder(self, opts: FolderOptions) -> ?String ! DialogError {
+		try opts.Validate()
+		.Err(DialogError.UnsupportedPlatform("no native dialog backend for this OS"))
+	}
+
+	pub fun MessageBox(self, opts: MessageBoxOptions) -> DialogButton ! DialogError {
+		try opts.Validate()
+		.Err(DialogError.UnsupportedPlatform("no native dialog backend for this OS"))
+	}
+
+	pub fun InputBox(self, opts: InputBoxOptions) -> ?String ! DialogError {
+		try opts.Validate()
+		.Err(DialogError.UnsupportedPlatform("no native dialog backend for this OS"))
+	}
+
+	pub fun PasswordBox(self, opts: InputBoxOptions) -> ?String ! DialogError {
+		try opts.Validate()
+		.Err(DialogError.UnsupportedPlatform("no native dialog backend for this OS"))
+	}
+
+	pub fun ColorChooser(self, opts: ColorChooserOptions) -> ?ColorRgb ! DialogError {
+		try opts.Validate()
+		.Err(DialogError.UnsupportedPlatform("no native dialog backend for this OS"))
+	}
+
+	pub fun Notify(self, opts: NotifyOptions) -> Unit ! DialogError {
+		try opts.Validate()
+		.Err(DialogError.UnsupportedPlatform("no native dialog backend for this OS"))
+	}
+
+	pub fun Beep(self) -> Unit ! DialogError {
+		.Err(DialogError.UnsupportedPlatform("no native dialog backend for this OS"))
+	}
+}

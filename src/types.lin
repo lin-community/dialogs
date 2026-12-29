@@ -526,6 +526,13 @@ def ColorChooserOptions {
 		next
 	}
 
+	/// Sets the initial color from RGB bytes formatted as `#RRGGBB`.
+	pub fun WithDefaultRgb(self, r: U8, g: U8, b: U8) -> ColorChooserOptions {
+		var next = self
+		next.defaultHex = FormatHexRgb(r, g, b)
+		next
+	}
+
 	/// Validates color chooser options.
 
 	pub fun Validate(self) -> Unit ! DialogError {

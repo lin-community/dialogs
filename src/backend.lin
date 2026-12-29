@@ -1,0 +1,514 @@
+//! Dependency-inversion backend trait, `TinyfdBackend`, `MockDialogBackend`, and `AutoFallbackBackend`.
+
+/// Abstraction over dialog/notification backends so callers and tests can swap between
+/// `tinyfiledialogs`, zero-DLL native OS fallbacks, and deterministic CI mocks.
+pub trait DialogBackend {
+	fun Name(self) -> String
+	fun OpenFile(self, opts: OpenFileOptions) -> ?String ! DialogError
+	fun OpenFiles(self, opts: OpenFileOptions) -> List[String] ! DialogError
+	fun SaveFile(self, opts: SaveFileOptions) -> ?String ! DialogError
+	fun SelectFolder(self, opts: FolderOptions) -> ?String ! DialogError
+	fun MessageBox(self, opts: MessageBoxOptions) -> DialogButton ! DialogError
+	fun InputBox(self, opts: InputBoxOptions) -> ?String ! DialogError
+	fun PasswordBox(self, opts: InputBoxOptions) -> ?String ! DialogError
+	fun ColorChooser(self, opts: ColorChooserOptions) -> ?ColorRgb ! DialogError
+	fun Notify(self, opts: NotifyOptions) -> Unit ! DialogError
+	fun Beep(self) -> Unit ! DialogError
+}
+
+// --- TinyfdBackend ---
+
+/// Backend backed by the dynamically loaded `tinyfiledialogs` shared library.
+pub struct TinyfdBackend {}
+
+def TinyfdBackend {
+	pub fun New() -> TinyfdBackend {
+		TinyfdBackend{}
+	}
+}
+
+def TinyfdBackend: DialogBackend {
+	pub fun Name(self) -> String {
+		"tinyfiledialogs"
+	}
+
+	pub fun OpenFile(self, opts: OpenFileOptions) -> ?String ! DialogError {
+		OpenFile(opts)
+	}
+
+	pub fun OpenFiles(self, opts: OpenFileOptions) -> List[String] ! DialogError {
+		OpenFiles(opts)
+	}
+
+	pub fun SaveFile(self, opts: SaveFileOptions) -> ?String ! DialogError {
+		SaveFile(opts)
+	}
+
+	pub fun SelectFolder(self, opts: FolderOptions) -> ?String ! DialogError {
+		SelectFolder(opts)
+	}
+
+	pub fun MessageBox(self, opts: MessageBoxOptions) -> DialogButton ! DialogError {
+		MessageBox(opts)
+	}
+
+	pub fun InputBox(self, opts: InputBoxOptions) -> ?String ! DialogError {
+		InputBox(opts)
+	}
+
+	pub fun PasswordBox(self, opts: InputBoxOptions) -> ?String ! DialogError {
+		PasswordBox(opts)
+	}
+
+	pub fun ColorChooser(self, opts: ColorChooserOptions) -> ?ColorRgb ! DialogError {
+		ColorChooser(opts)
+	}
+
+	pub fun Notify(self, opts: NotifyOptions) -> Unit ! DialogError {
+		Notify(opts)
+	}
+
+	pub fun Beep(self) -> Unit ! DialogError {
+		Beep()
+	}
+}
+
+// --- MockDialogBackend ---
+
+/// Recorded invocation captured by `MockDialogBackend`.
+pub struct MockDialogCall {
+	pub op: String
+	pub title: String
+	pub detail: String
+	pub flag: Bool
+}
+
+struct MockDialogState {
+	calls: List[MockDialogCall]
+	nextError: ?DialogError
+	opErrors: List[String]
+	opErrorValues: List[DialogError]
+	openFileResp: ?String
+	openFilesResp: List[String]
+	saveFileResp: ?String
+	selectFolderResp: ?String
+	messageBoxResp: DialogButton
+	inputBoxResp: ?String
+	passwordBoxResp: ?String
+	colorChooserResp: ?ColorRgb
+}
+
+/// Deterministic in-memory `DialogBackend` for headless CI and unit testing.
+///
+/// Uses shared inner state (`^MockDialogState`), so copies passed as `dyn DialogBackend`
+/// continue to record into the original handle.
+pub struct MockDialogBackend {
+	state: ^MockDialogState
+}
+
+def MockDialogBackend {
+	/// Creates a new `MockDialogBackend` returning `.None` / empty / `.Ok` defaults.
+	pub fun New() -> MockDialogBackend {
+		MockDialogBackend{
+			state: box MockDialogState{
+				calls: []
+				nextError: .None
+				opErrors: []
+				opErrorValues: []
+				openFileResp: .None
+				openFilesResp: []
+				saveFileResp: .None
+				selectFolderResp: .None
+				messageBoxResp: .Ok
+				inputBoxResp: .None
+				passwordBoxResp: .None
+				colorChooserResp: .None
+			}
+		}
+	}
+
+	pub fun SetOpenFileResponse(self, val: ?String) {
+		self.state.openFileResp = val
+	}
+
+	pub fun SetOpenFilesResponse(self, val: List[String]) {
+		self.state.openFilesResp = val
+	}
+
+	pub fun SetSaveFileResponse(self, val: ?String) {
+		self.state.saveFileResp = val
+	}
+
+	pub fun SetSelectFolderResponse(self, val: ?String) {
+		self.state.selectFolderResp = val
+	}
+
+	pub fun SetMessageBoxResponse(self, val: DialogButton) {
+		self.state.messageBoxResp = val
+	}
+
+	pub fun SetInputBoxResponse(self, val: ?String) {
+		self.state.inputBoxResp = val
+	}
+
+	pub fun SetPasswordBoxResponse(self, val: ?String) {
+		self.state.passwordBoxResp = val
+	}
+
+	pub fun SetColorChooserResponse(self, val: ?ColorRgb) {
+		self.state.colorChooserResp = val
+	}
+
+	/// Injects a one-shot error returned by the next backend call (regardless of op).
+	pub fun SetNextError(self, err: DialogError) {
+		self.state.nextError = .Some(err)
+	}
+
+	/// Injects a persistent error for a specific operation name (e.g. `"OpenFile"`, `"Notify"`).
+	pub fun InjectError(self, op: String, err: DialogError) {
+		let s = self.state
+		var i: I64 = 0
+		for i < s.opErrors.Len() {
+			if s.opErrors[i] == op {
+				s.opErrorValues[i] = err
+				return
+			}
+			i += 1
+		}
+		s.opErrors.Push(op)
+		s.opErrorValues.Push(err)
+	}
+
+	pub fun ClearErrors(self) {
+		self.state.nextError = .None
+		self.state.opErrors = []
+		self.state.opErrorValues = []
+	}
+
+	pub fun CallCount(self) -> I64 {
+		self.state.calls.Len()
+	}
+
+	pub fun Calls(self) -> List[MockDialogCall] {
+		let out: List[MockDialogCall] = []
+		var i: I64 = 0
+		for i < self.state.calls.Len() {
+			out.Push(self.state.calls[i])
+			i += 1
+		}
+		out
+	}
+
+	pub fun LastCall(self) -> ?MockDialogCall {
+		let n = self.state.calls.Len()
+		if n == 0 {
+			return .None
+		}
+		.Some(self.state.calls[n - 1])
+	}
+
+	pub fun Reset(self) {
+		self.state.calls = []
+		self.ClearErrors()
+	}
+
+	fun RecordAndCheckError(self, op: String, title: String, detail: String, flag: Bool) -> ?DialogError {
+		let s = self.state
+		s.calls.Push(MockDialogCall{
+			op: op
+			title: title
+			detail: detail
+			flag: flag
+		})
+		if let .Some(err) = s.nextError {
+			s.nextError = .None
+			return .Some(err)
+		}
+		var i: I64 = 0
+		for i < s.opErrors.Len() {
+			if s.opErrors[i] == op {
+				return .Some(s.opErrorValues[i])
+			}
+			i += 1
+		}
+		.None
+	}
+}
+
+def MockDialogBackend: DialogBackend {
+	pub fun Name(self) -> String {
+		"mock"
+	}
+
+	pub fun OpenFile(self, opts: OpenFileOptions) -> ?String ! DialogError {
+		try opts.Validate()
+		if let .Some(err) = self.RecordAndCheckError("OpenFile", opts.title, opts.defaultPath, false) {
+			return .Err(err)
+		}
+		.Ok(self.state.openFileResp)
+	}
+
+	pub fun OpenFiles(self, opts: OpenFileOptions) -> List[String] ! DialogError {
+		try opts.Validate()
+		if let .Some(err) = self.RecordAndCheckError("OpenFiles", opts.title, opts.defaultPath, true) {
+			return .Err(err)
+		}
+		let out: List[String] = []
+		var i: I64 = 0
+		for i < self.state.openFilesResp.Len() {
+			out.Push(self.state.openFilesResp[i])
+			i += 1
+		}
+		.Ok(out)
+	}
+
+	pub fun SaveFile(self, opts: SaveFileOptions) -> ?String ! DialogError {
+		try opts.Validate()
+		if let .Some(err) = self.RecordAndCheckError("SaveFile", opts.title, opts.ResolvedDefaultPath(HostOsName()), false) {
+			return .Err(err)
+		}
+		.Ok(self.state.saveFileResp)
+	}
+
+	pub fun SelectFolder(self, opts: FolderOptions) -> ?String ! DialogError {
+		try opts.Validate()
+		if let .Some(err) = self.RecordAndCheckError("SelectFolder", opts.title, opts.defaultPath, false) {
+			return .Err(err)
+		}
+		.Ok(self.state.selectFolderResp)
+	}
+
+	pub fun MessageBox(self, opts: MessageBoxOptions) -> DialogButton ! DialogError {
+		try opts.Validate()
+		if let .Some(err) = self.RecordAndCheckError("MessageBox", opts.title, opts.message, false) {
+			return .Err(err)
+		}
+		.Ok(self.state.messageBoxResp)
+	}
+
+	pub fun InputBox(self, opts: InputBoxOptions) -> ?String ! DialogError {
+		try opts.Validate()
+		if let .Some(err) = self.RecordAndCheckError("InputBox", opts.title, opts.message, opts.password) {
+			return .Err(err)
+		}
+		.Ok(self.state.inputBoxResp)
+	}
+
+	pub fun PasswordBox(self, opts: InputBoxOptions) -> ?String ! DialogError {
+		let masked = opts.WithPassword(true)
+		try masked.Validate()
+		if let .Some(err) = self.RecordAndCheckError("PasswordBox", masked.title, masked.message, true) {
+			return .Err(err)
+		}
+		.Ok(self.state.passwordBoxResp)
+	}
+
+	pub fun ColorChooser(self, opts: ColorChooserOptions) -> ?ColorRgb ! DialogError {
+		try opts.Validate()
+		if let .Some(err) = self.RecordAndCheckError("ColorChooser", opts.title, opts.defaultHex, false) {
+			return .Err(err)
+		}
+		.Ok(self.state.colorChooserResp)
+	}
+
+	pub fun Notify(self, opts: NotifyOptions) -> Unit ! DialogError {
+		try opts.Validate()
+		if let .Some(err) = self.RecordAndCheckError("Notify", opts.title, opts.message, false) {
+			return .Err(err)
+		}
+		.Ok(.())
+	}
+
+	pub fun Beep(self) -> Unit ! DialogError {
+		if let .Some(err) = self.RecordAndCheckError("Beep", "", "", false) {
+			return .Err(err)
+		}
+		.Ok(.())
+	}
+}
+
+// --- AutoFallbackBackend ---
+
+/// Tries `primary` (`TinyfdBackend` by default) and transparently falls back to `fallback`
+/// (the platform native zero-DLL backend by default) only when `primary` returns `.LibraryNotFound`.
+pub struct AutoFallbackBackend {
+	primary: dyn DialogBackend
+	fallback: dyn DialogBackend
+}
+
+def AutoFallbackBackend {
+	/// Creates an `AutoFallbackBackend` chaining `TinyfdBackend` -> `PlatformNativeBackend()`.
+	pub fun New() -> AutoFallbackBackend {
+		AutoFallbackBackend{ primary: TinyfdBackend.New(); fallback: PlatformNativeBackend() }
+	}
+
+	/// Creates an `AutoFallbackBackend` with explicit `primary` and `fallback` backends (useful in tests).
+	pub fun WithBackends(primary: dyn DialogBackend, fallback: dyn DialogBackend) -> AutoFallbackBackend {
+		AutoFallbackBackend{ primary: primary; fallback: fallback }
+	}
+}
+
+fun ShouldFallback(err: DialogError) -> Bool {
+	match err.kind {
+		.LibraryNotFound => true
+		_ => false
+	}
+}
+
+def AutoFallbackBackend: DialogBackend {
+	pub fun Name(self) -> String {
+		"auto(" + self.primary.Name() + " -> " + self.fallback.Name() + ")"
+	}
+
+	pub fun OpenFile(self, opts: OpenFileOptions) -> ?String ! DialogError {
+		match self.primary.OpenFile(opts) {
+			.Ok(v) => .Ok(v)
+			.Err(e) => if ShouldFallback(e) {
+				self.fallback.OpenFile(opts)
+			} else {
+				.Err(e)
+			}
+		}
+	}
+
+	pub fun OpenFiles(self, opts: OpenFileOptions) -> List[String] ! DialogError {
+		match self.primary.OpenFiles(opts) {
+			.Ok(v) => .Ok(v)
+			.Err(e) => if ShouldFallback(e) {
+				self.fallback.OpenFiles(opts)
+			} else {
+				.Err(e)
+			}
+		}
+	}
+
+	pub fun SaveFile(self, opts: SaveFileOptions) -> ?String ! DialogError {
+		match self.primary.SaveFile(opts) {
+			.Ok(v) => .Ok(v)
+			.Err(e) => if ShouldFallback(e) {
+				self.fallback.SaveFile(opts)
+			} else {
+				.Err(e)
+			}
+		}
+	}
+
+	pub fun SelectFolder(self, opts: FolderOptions) -> ?String ! DialogError {
+		match self.primary.SelectFolder(opts) {
+			.Ok(v) => .Ok(v)
+			.Err(e) => if ShouldFallback(e) {
+				self.fallback.SelectFolder(opts)
+			} else {
+				.Err(e)
+			}
+		}
+	}
+
+	pub fun MessageBox(self, opts: MessageBoxOptions) -> DialogButton ! DialogError {
+		match self.primary.MessageBox(opts) {
+			.Ok(v) => .Ok(v)
+			.Err(e) => if ShouldFallback(e) {
+				self.fallback.MessageBox(opts)
+			} else {
+				.Err(e)
+			}
+		}
+	}
+
+	pub fun InputBox(self, opts: InputBoxOptions) -> ?String ! DialogError {
+		match self.primary.InputBox(opts) {
+			.Ok(v) => .Ok(v)
+			.Err(e) => if ShouldFallback(e) {
+				self.fallback.InputBox(opts)
+			} else {
+				.Err(e)
+			}
+		}
+	}
+
+	pub fun PasswordBox(self, opts: InputBoxOptions) -> ?String ! DialogError {
+		match self.primary.PasswordBox(opts) {
+			.Ok(v) => .Ok(v)
+			.Err(e) => if ShouldFallback(e) {
+				self.fallback.PasswordBox(opts)
+			} else {
+				.Err(e)
+			}
+		}
+	}
+
+	pub fun ColorChooser(self, opts: ColorChooserOptions) -> ?ColorRgb ! DialogError {
+		match self.primary.ColorChooser(opts) {
+			.Ok(v) => .Ok(v)
+			.Err(e) => if ShouldFallback(e) {
+				self.fallback.ColorChooser(opts)
+			} else {
+				.Err(e)
+			}
+		}
+	}
+
+	pub fun Notify(self, opts: NotifyOptions) -> Unit ! DialogError {
+		match self.primary.Notify(opts) {
+			.Ok(v) => .Ok(v)
+			.Err(e) => if ShouldFallback(e) {
+				self.fallback.Notify(opts)
+			} else {
+				.Err(e)
+			}
+		}
+	}
+
+	pub fun Beep(self) -> Unit ! DialogError {
+		match self.primary.Beep() {
+			.Ok(v) => .Ok(v)
+			.Err(e) => if ShouldFallback(e) {
+				self.fallback.Beep()
+			} else {
+				.Err(e)
+			}
+		}
+	}
+}
+
+// --- Convenience Auto-Fallback Functions ---
+
+pub fun OpenFileWithFallback(opts: OpenFileOptions) -> ?String ! DialogError {
+	AutoFallbackBackend.New().OpenFile(opts)
+}
+
+pub fun OpenFilesWithFallback(opts: OpenFileOptions) -> List[String] ! DialogError {
+	AutoFallbackBackend.New().OpenFiles(opts)
+}
+
+pub fun SaveFileWithFallback(opts: SaveFileOptions) -> ?String ! DialogError {
+	AutoFallbackBackend.New().SaveFile(opts)
+}
+
+pub fun SelectFolderWithFallback(opts: FolderOptions) -> ?String ! DialogError {
+	AutoFallbackBackend.New().SelectFolder(opts)
+}
+
+pub fun MessageBoxWithFallback(opts: MessageBoxOptions) -> DialogButton ! DialogError {
+	AutoFallbackBackend.New().MessageBox(opts)
+}
+
+pub fun InputBoxWithFallback(opts: InputBoxOptions) -> ?String ! DialogError {
+	AutoFallbackBackend.New().InputBox(opts)
+}
+
+pub fun PasswordBoxWithFallback(opts: InputBoxOptions) -> ?String ! DialogError {
+	AutoFallbackBackend.New().PasswordBox(opts)
+}
+
+pub fun ColorChooserWithFallback(opts: ColorChooserOptions) -> ?ColorRgb ! DialogError {
+	AutoFallbackBackend.New().ColorChooser(opts)
+}
+
+pub fun NotifyWithFallback(opts: NotifyOptions) -> Unit ! DialogError {
+	AutoFallbackBackend.New().Notify(opts)
+}
+
+pub fun BeepWithFallback() -> Unit ! DialogError {
+	AutoFallbackBackend.New().Beep()
+}

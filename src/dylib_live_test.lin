@@ -1,0 +1,288 @@
+@file:When(BuildTarget.IS_TEST)
+
+import dynload
+import std.ffi as sffi
+import std.os
+import std.testing
+
+fun ReadDylibI32(handle: dynload.DynHandle, symName: String) -> I32 {
+	let sym = match dynload.Sym(handle, symName) {
+		.Ok(s) => s
+		.Err(e) => panic ("missing test symbol " + symName + ": " + e.ToString())
+	}
+	let fn = sym.AsFunc[() -> I32]()
+	unsafe fn.Call()
+}
+
+fun ReadDylibStr(handle: dynload.DynHandle, symName: String) -> String {
+	let sym = match dynload.Sym(handle, symName) {
+		.Ok(s) => s
+		.Err(e) => panic ("missing test symbol " + symName + ": " + e.ToString())
+	}
+	let fn = sym.AsFunc[() -> ?*U8]()
+	match unsafe fn.Call() {
+		.Some(p) => unsafe sffi.StringFromC(p)
+		.None => ""
+	}
+}
+
+@Test
+fun TestLiveTinyfdDylibAllSymbols(t: ^testing.Test) {
+	let libPath = match os.LookupEnv("LIN_DIALOGS_LIB") {
+		.Some(p) => TrimAscii(p)
+		.None => return
+	}
+	if libPath.Len() == 0 {
+		return
+	}
+	match LoadDialogLibraryFrom(libPath) {
+		.Ok(_) => t.Assert(true)
+		.Err(e) => {
+			t.Assert(false)
+			panic ("LoadDialogLibraryFrom failed: " + e.ToString())
+		}
+	}
+	t.Equal(LoadedDialogLibraryPath(), libPath)
+	t.Assert(IsDialogLibraryAvailable())
+
+	let h = match dynload.Open(libPath) {
+		.Ok(hd) => hd
+		.Err(e) => panic e.ToString()
+	}
+	defer {
+		dynload.Close(h)
+	}
+
+	let resetSym = match dynload.Sym(h, "test_tinyfd_reset") {
+		.Ok(s) => s
+		.Err(_) => return // Non-mock library loaded; skip mock-only assertions
+	}
+	let resetFn = resetSym.AsFunc[() -> Unit]()
+	unsafe resetFn.Call()
+
+	// 1. tinyfd_openFileDialog (single + filter description)
+	let imgFilter = FileFilter.New("Images", ["png", "jpg"])
+	let openOpts = OpenFileOptions.New()
+		.WithTitle("Open One")
+		.WithDefaultPath("/tmp/start")
+		.AddFilter(imgFilter)
+		.WithFilterDescription("Image Assets")
+	match OpenFile(openOpts) {
+		.Ok(.Some(p)) => t.Equal(p, "/mock/single.png")
+		_ => t.Assert(false)
+	}
+	t.Equal(ReadDylibI32(h, "test_tinyfd_last_multi") as I64, 0)
+	t.Equal(ReadDylibI32(h, "test_tinyfd_last_filter_count") as I64, 2)
+	t.Equal(ReadDylibStr(h, "test_tinyfd_last_filter_desc"), "Image Assets")
+	t.Equal(ReadDylibStr(h, "test_tinyfd_last_filter0"), "*.png")
+	t.Equal(ReadDylibStr(h, "test_tinyfd_last_filter1"), "*.jpg")
+
+	// 2. tinyfd_openFileDialog (multi-select pipe-delimited)
+	match OpenFiles(openOpts.WithTitle("Open Many").WithFilterDescription("")) {
+		.Ok(files) => {
+			t.Equal(files.Len(), 3)
+			t.Equal(files[0], "/mock/a.png")
+			t.Equal(files[1], "/mock/b.jpg")
+			t.Equal(files[2], "/mock/c.txt")
+		}
+		.Err(_) => t.Assert(false)
+	}
+	t.Equal(ReadDylibI32(h, "test_tinyfd_last_multi") as I64, 1)
+	t.Equal(ReadDylibStr(h, "test_tinyfd_last_filter_desc"), "Images (*.png, *.jpg)")
+
+	// 3. tinyfd_saveFileDialog
+	let saveOpts = SaveFileOptions.New()
+		.WithTitle("Save As")
+		.WithDefaultPath("/tmp/out")
+		.WithDefaultFileName("report.pdf")
+		.AddFilter(FileFilter.New("PDF", ["pdf"]))
+	match SaveFile(saveOpts) {
+		.Ok(.Some(p)) => t.Equal(p, "/mock/saved.pdf")
+		_ => t.Assert(false)
+	}
+	t.Equal(ReadDylibStr(h, "test_tinyfd_last_default_path"), "/tmp/out/report.pdf")
+	t.Equal(ReadDylibStr(h, "test_tinyfd_last_filter_desc"), "PDF (*.pdf)")
+
+	// 4. tinyfd_selectFolderDialog
+	match SelectFolder(FolderOptions.New().WithTitle("Pick Folder").WithDefaultPath("/tmp")) {
+		.Ok(.Some(p)) => t.Equal(p, "/mock/selected_dir")
+		_ => t.Assert(false)
+	}
+
+	// 5. tinyfd_messageBox
+	match MessageBox(MessageBoxOptions.New("Confirm", "Proceed?")
+		.WithButtons(.YesNoCancel)
+		.WithKind(.Question)
+		.WithDefaultButton(2)) {
+		.Ok(btn) => t.Equal(btn.ToString(), "no")
+		.Err(_) => t.Assert(false)
+	}
+	match MessageBox(MessageBoxOptions.New("OK?", "Ready").WithButtons(.OkCancel).WithKind(.Info)) {
+		.Ok(btn) => t.Equal(btn.ToString(), "ok")
+		.Err(_) => t.Assert(false)
+	}
+
+	// 6. tinyfd_notifyPopup
+	match Notify(NotifyOptions.New("Build", "Succeeded").WithKind(.Warning)) {
+		.Ok(_) => t.Assert(true)
+		.Err(_) => t.Assert(false)
+	}
+	t.Equal(ReadDylibStr(h, "test_tinyfd_last_notify_icon"), "warning")
+
+	// 7. tinyfd_inputBox (plain + password with aDefaultInput == NULL)
+	match InputBox(InputBoxOptions.New("Name", "Enter name").WithDefaultInput("alice")) {
+		.Ok(.Some(v)) => t.Equal(v, "mock:alice")
+		_ => t.Assert(false)
+	}
+	t.Equal(ReadDylibI32(h, "test_tinyfd_last_input_was_null") as I64, 0)
+
+	match PasswordBox(InputBoxOptions.New("Auth", "Enter password").WithDefaultInput("must-be-null")) {
+		.Ok(.Some(v)) => t.Equal(v, "mock-secret")
+		_ => t.Assert(false)
+	}
+	t.Equal(ReadDylibI32(h, "test_tinyfd_last_input_was_null") as I64, 1)
+
+	// 8. tinyfd_colorChooser (verifies aDefaultHexRGB and aoResultRGB output bytes)
+	match ColorChooser(ColorChooserOptions.New("Accent").WithDefaultHex("#3366FF")) {
+		.Ok(.Some(c)) => {
+			t.Equal(c.hex, "#12ABEF")
+			t.Equal(c.r as I64, 0x12)
+			t.Equal(c.g as I64, 0xAB)
+			t.Equal(c.b as I64, 0xEF)
+		}
+		_ => t.Assert(false)
+	}
+	t.Equal(ReadDylibStr(h, "test_tinyfd_last_color_hex"), "#3366FF")
+
+	// 9. tinyfd_beep
+	match Beep() {
+		.Ok(_) => t.Assert(true)
+		.Err(_) => t.Assert(false)
+	}
+
+	// Verify ALL 8 tinyfd_* symbols executed live
+	t.Equal(ReadDylibI32(h, "test_tinyfd_open_calls") as I64, 2)
+	t.Equal(ReadDylibI32(h, "test_tinyfd_save_calls") as I64, 1)
+	t.Equal(ReadDylibI32(h, "test_tinyfd_folder_calls") as I64, 1)
+	t.Equal(ReadDylibI32(h, "test_tinyfd_msgbox_calls") as I64, 2)
+	t.Equal(ReadDylibI32(h, "test_tinyfd_notify_calls") as I64, 1)
+	t.Equal(ReadDylibI32(h, "test_tinyfd_input_calls") as I64, 2)
+	t.Equal(ReadDylibI32(h, "test_tinyfd_color_calls") as I64, 1)
+	t.Equal(ReadDylibI32(h, "test_tinyfd_beep_calls") as I64, 1)
+
+	// Verify AutoFallbackBackend routes to TinyfdBackend when library is available
+	match OpenFileWithFallback(openOpts) {
+		.Ok(.Some(p)) => t.Equal(p, "/mock/single.png")
+		_ => t.Assert(false)
+	}
+	t.Equal(ReadDylibI32(h, "test_tinyfd_open_calls") as I64, 3)
+}
+
+@Test
+fun TestLiveTrayDylibAllSymbolsAndCallbacks(t: ^testing.Test) {
+	let libPath = match os.LookupEnv("LIN_TRAY_LIB") {
+		.Some(p) => TrimAscii(p)
+		.None => return
+	}
+	if libPath.Len() == 0 {
+		return
+	}
+	match LoadTrayLibraryFrom(libPath) {
+		.Ok(_) => t.Assert(true)
+		.Err(e) => {
+			t.Assert(false)
+			panic ("LoadTrayLibraryFrom failed: " + e.ToString())
+		}
+	}
+	t.Equal(LoadedTrayLibraryPath(), libPath)
+	t.Assert(IsTrayLibraryAvailable())
+
+	let h = match dynload.Open(libPath) {
+		.Ok(hd) => hd
+		.Err(e) => panic e.ToString()
+	}
+	defer {
+		dynload.Close(h)
+	}
+
+	let resetSym = match dynload.Sym(h, "test_tray_reset") {
+		.Ok(s) => s
+		.Err(_) => return
+	}
+	let resetFn = resetSym.AsFunc[() -> Unit]()
+	unsafe resetFn.Call()
+
+	let cfg = TrayConfig.New("/app/tray.png")
+		.AddItem(TrayMenuItem.Item("open", "Open"))
+		.AddItem(TrayMenuItem.Submenu("prefs", "Prefs", [
+			TrayMenuItem.Checkbox("autostart", "Autostart", false),
+			TrayMenuItem.Item("logs", "Logs").WithDisabled(true),
+		]))
+		.AddItem(TrayMenuItem.Separator())
+		.AddItem(TrayMenuItem.Item("quit", "Quit"))
+
+	var icon = match TrayIcon.Create(cfg) {
+		.Ok(ic) => ic
+		.Err(_) => {
+			t.Assert(false)
+			return
+		}
+	}
+
+	let clicked: List[String] = []
+	icon.OnMenuClick { id => clicked.Push(id) }
+
+	// 1. tray_init
+	match icon.InitNative() {
+		.Ok(_) => t.Assert(true)
+		.Err(_) => t.Assert(false)
+	}
+	t.Assert(icon.IsNativeActive())
+	t.Equal(ReadDylibI32(h, "test_tray_init_calls") as I64, 1)
+	t.Equal(ReadDylibStr(h, "test_tray_last_icon"), "/app/tray.png")
+	t.Equal(ReadDylibI32(h, "test_tray_last_item_count") as I64, 4)
+
+	// 2. tray_loop (C invokes menu->cb on "open" and nested submenu "autostart")
+	match icon.Loop(false) {
+		.Ok(running) => t.Assert(running)
+		.Err(_) => t.Assert(false)
+	}
+	t.Equal(ReadDylibI32(h, "test_tray_loop_calls") as I64, 1)
+	t.Equal(clicked.Len(), 2)
+	t.Equal(clicked[0], "open")
+	t.Equal(clicked[1], "autostart")
+
+	// 3. tray_update after mutating checked, disabled, label, and replacing menu
+	t.Assert(icon.SetChecked("autostart", true))
+	t.Assert(icon.SetDisabled("logs", false))
+	match icon.SetItemLabel("open", "Show Window") {
+		.Ok(ok) => t.Assert(ok)
+		.Err(_) => t.Assert(false)
+	}
+	match icon.Update() {
+		.Ok(_) => t.Assert(true)
+		.Err(_) => t.Assert(false)
+	}
+	t.Equal(ReadDylibI32(h, "test_tray_update_calls") as I64, 1)
+	t.Equal(ReadDylibStr(h, "test_tray_last_first_label"), "Show Window")
+	t.Equal(ReadDylibI32(h, "test_tray_last_sub0_checked") as I64, 1)
+	t.Equal(ReadDylibI32(h, "test_tray_last_sub1_disabled") as I64, 0)
+
+	// Replace menu tree and push update
+	match icon.SetMenu([TrayMenuItem.Item("solo", "Only Item")]) {
+		.Ok(_) => t.Assert(true)
+		.Err(_) => t.Assert(false)
+	}
+	match icon.Update() {
+		.Ok(_) => t.Assert(true)
+		.Err(_) => t.Assert(false)
+	}
+	t.Equal(ReadDylibI32(h, "test_tray_update_calls") as I64, 2)
+	t.Equal(ReadDylibI32(h, "test_tray_last_item_count") as I64, 1)
+	t.Equal(ReadDylibStr(h, "test_tray_last_first_label"), "Only Item")
+
+	// 4. tray_exit
+	icon.Exit()
+	t.Assert(!icon.IsNativeActive())
+	t.Equal(ReadDylibI32(h, "test_tray_exit_calls") as I64, 1)
+}

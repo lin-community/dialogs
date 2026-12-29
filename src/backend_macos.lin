@@ -1,0 +1,166 @@
+//! Zero-external-DLL macOS native dialog backend using argv-only `/usr/bin/osascript` execution.
+
+@file:When(BuildTarget.OS == .MacOS)
+
+import std.process
+
+/// macOS native dialog backend backed by `/usr/bin/osascript` (argv-only, zero shell interpolation).
+pub struct MacosNativeBackend {}
+
+def MacosNativeBackend {
+	pub fun New() -> MacosNativeBackend {
+		MacosNativeBackend{}
+	}
+}
+
+/// Returns the default zero-DLL native backend for macOS.
+pub fun PlatformNativeBackend() -> dyn DialogBackend {
+	MacosNativeBackend.New()
+}
+
+fun RunOsascript(argv: List[String]) -> process.Output ! DialogError {
+	var cmd = process.Command.New("/usr/bin/osascript")
+	var i: I64 = 0
+	for i < argv.Len() {
+		cmd.Arg(argv[i])
+		i += 1
+	}
+	match cmd.Output() {
+		.Ok(out) => .Ok(out)
+		.Err(e) => .Err(DialogError.BackendFailed("osascript execution failed: " + e.ToString()))
+	}
+}
+
+fun IsAppleScriptCancel(out: process.Output) -> Bool {
+	out.stderr.Contains("(-128)") || out.stderr.Contains("User canceled")
+}
+
+def MacosNativeBackend: DialogBackend {
+	pub fun Name(self) -> String {
+		"macos-osascript"
+	}
+
+	pub fun OpenFile(self, opts: OpenFileOptions) -> ?String ! DialogError {
+		try opts.Validate()
+		let out = try RunOsascript(BuildMacosOpenFileArgv(opts, false))
+		if !out.IsSuccess() {
+			if IsAppleScriptCancel(out) {
+				return .Ok(.None)
+			}
+			return .Err(DialogError.BackendFailed("osascript open file failed: " + TrimAscii(out.stderr)))
+		}
+		let path = TrimAscii(out.stdout)
+		if path.Len() == 0 {
+			.Ok(.None)
+		} else {
+			.Ok(.Some(path))
+		}
+	}
+
+	pub fun OpenFiles(self, opts: OpenFileOptions) -> List[String] ! DialogError {
+		try opts.Validate()
+		let out = try RunOsascript(BuildMacosOpenFileArgv(opts, true))
+		if !out.IsSuccess() {
+			if IsAppleScriptCancel(out) {
+				return .Ok([])
+			}
+			return .Err(DialogError.BackendFailed("osascript open files failed: " + TrimAscii(out.stderr)))
+		}
+		.Ok(ParseMacosMultiPathsOutput(out.stdout))
+	}
+
+	pub fun SaveFile(self, opts: SaveFileOptions) -> ?String ! DialogError {
+		try opts.Validate()
+		let out = try RunOsascript(BuildMacosSaveFileArgv(opts))
+		if !out.IsSuccess() {
+			if IsAppleScriptCancel(out) {
+				return .Ok(.None)
+			}
+			return .Err(DialogError.BackendFailed("osascript save file failed: " + TrimAscii(out.stderr)))
+		}
+		let path = TrimAscii(out.stdout)
+		if path.Len() == 0 {
+			.Ok(.None)
+		} else {
+			.Ok(.Some(path))
+		}
+	}
+
+	pub fun SelectFolder(self, opts: FolderOptions) -> ?String ! DialogError {
+		try opts.Validate()
+		let out = try RunOsascript(BuildMacosSelectFolderArgv(opts))
+		if !out.IsSuccess() {
+			if IsAppleScriptCancel(out) {
+				return .Ok(.None)
+			}
+			return .Err(DialogError.BackendFailed("osascript select folder failed: " + TrimAscii(out.stderr)))
+		}
+		let path = TrimAscii(out.stdout)
+		if path.Len() == 0 {
+			.Ok(.None)
+		} else {
+			.Ok(.Some(path))
+		}
+	}
+
+	pub fun MessageBox(self, opts: MessageBoxOptions) -> DialogButton ! DialogError {
+		try opts.Validate()
+		let out = try RunOsascript(BuildMacosMessageBoxArgv(opts))
+		if !out.IsSuccess() {
+			if IsAppleScriptCancel(out) {
+				return .Ok(.Cancel)
+			}
+			return .Err(DialogError.BackendFailed("osascript message box failed: " + TrimAscii(out.stderr)))
+		}
+		.Ok(ParseMacosMessageBoxOutput(out.stdout, opts.buttons))
+	}
+
+	pub fun InputBox(self, opts: InputBoxOptions) -> ?String ! DialogError {
+		try opts.Validate()
+		let out = try RunOsascript(BuildMacosInputBoxArgv(opts, opts.password))
+		if !out.IsSuccess() {
+			if IsAppleScriptCancel(out) {
+				return .Ok(.None)
+			}
+			return .Err(DialogError.BackendFailed("osascript input box failed: " + TrimAscii(out.stderr)))
+		}
+		let text = out.stdout
+		if text.EndsWith("\n") {
+			return .Ok(.Some(text.Slice(0, text.Len() - 1)))
+		}
+		.Ok(.Some(text))
+	}
+
+	pub fun PasswordBox(self, opts: InputBoxOptions) -> ?String ! DialogError {
+		self.InputBox(opts.WithPassword(true))
+	}
+
+	pub fun ColorChooser(self, opts: ColorChooserOptions) -> ?ColorRgb ! DialogError {
+		try opts.Validate()
+		let out = try RunOsascript(BuildMacosColorChooserArgv(opts))
+		if !out.IsSuccess() {
+			if IsAppleScriptCancel(out) {
+				return .Ok(.None)
+			}
+			return .Err(DialogError.BackendFailed("osascript color chooser failed: " + TrimAscii(out.stderr)))
+		}
+		.Ok(ParseMacosColorOutput(out.stdout))
+	}
+
+	pub fun Notify(self, opts: NotifyOptions) -> Unit ! DialogError {
+		try opts.Validate()
+		let out = try RunOsascript(BuildMacosNotifyArgv(opts))
+		if !out.IsSuccess() {
+			return .Err(DialogError.BackendFailed("osascript notify failed: " + TrimAscii(out.stderr)))
+		}
+		.Ok(.())
+	}
+
+	pub fun Beep(self) -> Unit ! DialogError {
+		let out = try RunOsascript(BuildMacosOsascriptArgv(BuildMacosBeepScript()))
+		if !out.IsSuccess() {
+			return .Err(DialogError.BackendFailed("osascript beep failed: " + TrimAscii(out.stderr)))
+		}
+		.Ok(.())
+	}
+}

@@ -1,0 +1,449 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.testing
+
+@Test
+fun TestHexRgbHelpersAndDefaultRgb(t: ^testing.Test) {
+	t.Equal(FormatHexRgb(0x33u8, 0xABu8, 0xFFu8), "#33ABFF")
+	t.Equal(FormatHexRgb(0u8, 0u8, 0u8), "#000000")
+	t.Equal(FormatHexRgb(255u8, 15u8, 16u8), "#FF0F10")
+
+	match ParseHexRgb("#33abff") {
+		.Some(c) => {
+			t.Equal(c.r as I64, 0x33)
+			t.Equal(c.g as I64, 0xAB)
+			t.Equal(c.b as I64, 0xFF)
+			t.Equal(c.hex, "#33ABFF")
+		}
+		.None => t.Assert(false)
+	}
+	t.Assert(ParseHexRgb("3366FF").IsNone())
+	t.Assert(ParseHexRgb("#GG0000").IsNone())
+	t.Assert(ParseHexRgb("#12345").IsNone())
+
+	let opts = ColorChooserOptions.New("Accent").WithDefaultRgb(0x12u8, 0x34u8, 0xEFu8)
+	t.Equal(opts.defaultHex, "#1234EF")
+	match opts.Validate() {
+		.Ok(_) => t.Assert(true)
+		.Err(_) => t.Assert(false)
+	}
+}
+
+@Test
+fun TestAppleScriptEscapingAndInjectionSafety(t: ^testing.Test) {
+	// Injection payload with quote breakout, semicolon, shell command, backslash, newline, tab, CR
+	let payload = #"hi"; do shell script "id" \ next"# + "\nline2\r\tend"
+	let escaped = EscapeAppleScriptString(payload)
+	t.Equal(escaped, #"hi\"; do shell script \"id\" \\ next\nline2\r\tend"#)
+	// Must not contain any raw control bytes or unescaped quotes
+	t.Assert(!HasControlChar(escaped))
+
+	// Strip NUL and arbitrary ASCII control bytes (0x01, 0x1B ESC, 0x7F DEL)
+	let sb = StringBuilder.New()
+	sb.Append("ok")
+	sb.AppendByte(0u8)
+	sb.AppendByte(1u8)
+	sb.AppendByte(0x1Bu8)
+	sb.AppendByte(0x7Fu8)
+	sb.Append("!")
+	let dirty = sb.Build()
+	t.Assert(HasControlChar(dirty))
+	t.Equal(EscapeAppleScriptString(dirty), "ok!")
+	t.Assert(!HasControlChar(EscapeAppleScriptString(dirty)))
+
+	// Verify script builders quote & escape injection payloads and argv is strictly ["-e", script]
+	let injTitle = #"Open"; do shell script "touch /tmp/pwned" --"#
+	let openOpts = OpenFileOptions.New()
+		.WithTitle(injTitle)
+		.WithDefaultPath(#"/tmp/"bad"dir"#)
+		.AddFilter(FileFilter.New("Images", ["png", "jpg"]))
+	let openScript = BuildMacosOpenFileScript(openOpts, true)
+	t.Assert(openScript.Contains(#"with prompt "Open\"; do shell script \"touch /tmp/pwned\" --""#))
+	t.Assert(openScript.Contains(#"of type {"png", "jpg"}"#))
+	t.Assert(openScript.Contains("with multiple selections allowed"))
+	t.Assert(!openScript.Contains("/bin/sh"))
+
+	let argv = BuildMacosOpenFileArgv(openOpts, false)
+	t.Equal(argv.Len(), 2)
+	t.Equal(argv[0], "-e")
+	t.Assert(argv[1].Contains(#"Open\"; do shell script \"touch /tmp/pwned\" --"#))
+
+	let saveScript = BuildMacosSaveFileScript(SaveFileOptions.New()
+		.WithTitle(#"Save "x""#)
+		.WithDefaultPath("/tmp")
+		.WithDefaultFileName(#"a"b.txt"#))
+	t.Assert(saveScript.Contains(#"default name "a\"b.txt""#))
+	t.Equal(BuildMacosSaveFileArgv(SaveFileOptions.New())[0], "-e")
+
+	let folderScript = BuildMacosSelectFolderScript(FolderOptions.New().WithTitle("Pick").WithDefaultPath("/var"))
+	t.Assert(folderScript.Contains("choose folder"))
+	t.Equal(BuildMacosSelectFolderArgv(FolderOptions.New())[0], "-e")
+
+	let msgOpts = MessageBoxOptions.New("Title", #"Body "q""#)
+		.WithButtons(.YesNoCancel)
+		.WithKind(.Warning)
+		.WithDefaultButton(2)
+	let msgScript = BuildMacosMessageBoxScript(msgOpts)
+	t.Assert(msgScript.Contains(#"display dialog "Body \"q\"""#))
+	t.Assert(msgScript.Contains("with icon caution"))
+	t.Assert(msgScript.Contains(#"default button "No""#))
+	t.Equal(BuildMacosMessageBoxArgv(msgOpts)[0], "-e")
+
+	let pwScript = BuildMacosInputBoxScript(
+		InputBoxOptions.New("Auth", "Enter secret").WithDefaultInput("SHOULD_HIDE"),
+		true,
+	)
+	t.Assert(pwScript.Contains("with hidden answer"))
+	t.Assert(!pwScript.Contains("SHOULD_HIDE"))
+	t.Equal(BuildMacosInputBoxArgv(InputBoxOptions.New("Auth", "Enter"), true)[0], "-e")
+
+	let colorScript = BuildMacosColorChooserScript(ColorChooserOptions.New("Color").WithDefaultHex("#FF0080"))
+	t.Assert(colorScript.Contains("default color {65535, 0, 32896}"))
+	t.Equal(BuildMacosColorChooserArgv(ColorChooserOptions.New("Color"))[0], "-e")
+
+	let notifyScript = BuildMacosNotifyScript(NotifyOptions.New(#"T"1"#, #"M"2"#))
+	t.Assert(notifyScript.Contains(#"display notification "M\"2""#))
+	t.Assert(notifyScript.Contains(#"with title "T\"1""#))
+	t.Equal(BuildMacosNotifyArgv(NotifyOptions.New("T", "M"))[0], "-e")
+	t.Equal(BuildMacosBeepScript(), "beep")
+}
+
+@Test
+fun TestMacosOutputParsers(t: ^testing.Test) {
+	match ParseMacosColorOutput("{65535, 0, 32896}\n") {
+		.Some(c) => {
+			t.Equal(c.r as I64, 255)
+			t.Equal(c.g as I64, 0)
+			t.Equal(c.b as I64, 128)
+			t.Equal(c.hex, "#FF0080")
+		}
+		.None => t.Assert(false)
+	}
+	t.Assert(ParseMacosColorOutput("not a color").IsNone())
+
+	t.Equal(ParseMacosMessageBoxOutput("button returned:OK\n", .OkCancel).ToString(), "ok")
+	t.Equal(ParseMacosMessageBoxOutput("button returned:Cancel\n", .OkCancel).ToString(), "cancel")
+	t.Equal(ParseMacosMessageBoxOutput("button returned:Yes\n", .YesNo).ToString(), "yes")
+	t.Equal(ParseMacosMessageBoxOutput("button returned:No\n", .YesNoCancel).ToString(), "no")
+
+	let paths = ParseMacosMultiPathsOutput("/tmp/a.txt\n/tmp/b.txt\r\n\n/tmp/c.txt\n")
+	t.Equal(paths.Len(), 3)
+	t.Equal(paths[0], "/tmp/a.txt")
+	t.Equal(paths[1], "/tmp/b.txt")
+	t.Equal(paths[2], "/tmp/c.txt")
+}
+
+@Test
+fun TestLinuxArgvBuildersAndColorParser(t: ^testing.Test) {
+	let inj = "$(rm -rf /); `whoami`"
+	let openOpts = OpenFileOptions.New()
+		.WithTitle(inj)
+		.WithDefaultPath("/tmp/work")
+		.AddFilter(FileFilter.New("Images", ["png", "jpg"]))
+
+	let zOpen = BuildZenityOpenFileArgs(openOpts, true)
+	t.Equal(zOpen[0], "--file-selection")
+	t.Equal(zOpen[1], "--title=" + inj)
+	t.Equal(zOpen[2], "--multiple")
+	t.Equal(zOpen[3], "--separator=|")
+	t.Equal(zOpen[4], "--filename=/tmp/work")
+	t.Equal(zOpen[5], "--file-filter=Images | *.png *.jpg")
+
+	let zSave = BuildZenitySaveFileArgs(SaveFileOptions.New().WithTitle("Save").WithDefaultPath("/tmp").WithDefaultFileName("a.txt"))
+	t.Equal(zSave[0], "--file-selection")
+	t.Equal(zSave[1], "--save")
+	t.Assert(zSave[3].Contains("Save"))
+	t.Equal(zSave[4], "--filename=/tmp/a.txt")
+
+	let zFolder = BuildZenitySelectFolderArgs(FolderOptions.New().WithTitle("Dir").WithDefaultPath("/etc"))
+	t.Equal(zFolder[1], "--directory")
+	t.Equal(zFolder[3], "--filename=/etc")
+
+	let zMsg = BuildZenityMessageBoxArgs(MessageBoxOptions.New("T", "M").WithButtons(.YesNoCancel))
+	t.Equal(zMsg[0], "--question")
+	t.Equal(zMsg[5], "--extra-button=No")
+
+	let zPw = BuildZenityInputBoxArgs(InputBoxOptions.New("Login", "Password"), true)
+	t.Equal(zPw[0], "--password")
+
+	let zColor = BuildZenityColorChooserArgs(ColorChooserOptions.New("Color").WithDefaultHex("#112233"))
+	t.Equal(zColor[0], "--color-selection")
+	t.Equal(zColor[2], "--color=#112233")
+
+	let zNotify = BuildZenityNotifyArgs(NotifyOptions.New("Alert", "Done"))
+	t.Equal(zNotify[0], "--notification")
+
+	let kOpen = BuildKdialogOpenFileArgs(openOpts, true)
+	t.Equal(kOpen[0], "--getopenfilename")
+	t.Equal(kOpen[3], "--multiple")
+	t.Equal(kOpen[4], "--separate-output")
+
+	let kSave = BuildKdialogSaveFileArgs(SaveFileOptions.New().WithTitle("Save").WithDefaultPath("/tmp").WithDefaultFileName("a.txt"))
+	t.Equal(kSave[0], "--getsavefilename")
+
+	let kDir = BuildKdialogSelectFolderArgs(FolderOptions.New().WithTitle("Dir"))
+	t.Equal(kDir[0], "--getexistingdirectory")
+
+	let kMsg = BuildKdialogMessageBoxArgs(MessageBoxOptions.New("T", "M").WithButtons(.YesNoCancel))
+	t.Equal(kMsg[0], "--yesnocancel")
+
+	let kPw = BuildKdialogInputBoxArgs(InputBoxOptions.New("Auth", "Secret"), true)
+	t.Equal(kPw[0], "--password")
+
+	let kColor = BuildKdialogColorChooserArgs(ColorChooserOptions.New("C").WithDefaultHex("#ABCDEF"))
+	t.Equal(kColor[0], "--getcolor")
+	t.Equal(kColor[3], "--default")
+	t.Equal(kColor[4], "#ABCDEF")
+
+	let kNotify = BuildKdialogNotifyArgs(NotifyOptions.New("T", "M"))
+	t.Equal(kNotify[0], "--passivepopup")
+
+	let ns = BuildNotifySendArgs(NotifyOptions.New("-flag", inj).WithKind(.Error))
+	t.Equal(ns[0], "--urgency=critical")
+	t.Equal(ns[1], "--")
+	t.Equal(ns[2], "-flag")
+	t.Equal(ns[3], inj)
+
+	match ParseLinuxColorOutput("rgb(18, 52, 239)\n") {
+		.Some(c) => t.Equal(c.hex, "#1234EF")
+		.None => t.Assert(false)
+	}
+	match ParseLinuxColorOutput("rgba(255,0,128,0.5)") {
+		.Some(c) => t.Equal(c.hex, "#FF0080")
+		.None => t.Assert(false)
+	}
+	match ParseLinuxColorOutput("#00ff44") {
+		.Some(c) => t.Equal(c.hex, "#00FF44")
+		.None => t.Assert(false)
+	}
+	t.Assert(ParseLinuxColorOutput("rgb(999,0,0)").IsNone())
+}
+
+@Test
+fun TestWindowsUtf16LeAndAbiLayouts(t: ^testing.Test) {
+	// ASCII + BMP (CJK) + 4-byte emoji (surrogate pair) round-trip
+	let sample = "Hi 世界 🚀"
+	let w = EncodeUtf16LeNul(sample)
+	t.Equal(w[w.Len() - 1] as I64, 0) // NUL terminated
+	// "Hi " (3) + "世界" (2) + " " (1) + 🚀 (2 surrogates) + NUL (1) = 9 units
+	t.Equal(w.Len(), 9)
+	t.Equal(DecodeUtf16LeNul(w.AsSlice()), sample)
+
+	// Embedded NUL bytes are stripped before trailing NUL terminator
+	let nulSb = StringBuilder.New()
+	nulSb.Append("A")
+	nulSb.AppendByte(0u8)
+	nulSb.Append("B")
+	let wClean = EncodeUtf16LeNul(nulSb.Build())
+	t.Equal(wClean.Len(), 3)
+	t.Equal(DecodeUtf16LeNul(wClean.AsSlice()), "AB")
+
+	// Double-NUL filter buffer format
+	let fBuf = BuildWin32FilterBuffer([FileFilter.New("Img", ["png", "jpg"])])
+	t.Assert(fBuf.Len() > 4)
+	t.Equal(fBuf[fBuf.Len() - 1] as I64, 0)
+	t.Equal(fBuf[fBuf.Len() - 2] as I64, 0)
+	t.Equal(DecodeUtf16LeNul(fBuf.AsSlice()), "Img (*.png;*.jpg)")
+
+	// Multi-select UTF-16LE buffer decoding
+	let multi: List[U16] = []
+	let dirW = EncodeUtf16LeNul(#"C:\docs"#)
+	var i: I64 = 0
+	for i < dirW.Len() {
+		multi.Push(dirW[i])
+		i += 1
+	}
+	let f1W = EncodeUtf16LeNul("a.txt")
+	i = 0
+	for i < f1W.Len() {
+		multi.Push(f1W[i])
+		i += 1
+	}
+	let f2W = EncodeUtf16LeNul("b.txt")
+	i = 0
+	for i < f2W.Len() {
+		multi.Push(f2W[i])
+		i += 1
+	}
+	multi.Push(0u16)
+	let split = SplitWin32MultiPaths(multi.AsSlice())
+	t.Equal(split.Len(), 2)
+	t.Equal(split[0], #"C:\docs\a.txt"#)
+	t.Equal(split[1], #"C:\docs\b.txt"#)
+
+	let singleW = EncodeUtf16LeNul(#"C:\only.txt"#)
+	singleW.Push(0u16)
+	let splitSingle = SplitWin32MultiPaths(singleW.AsSlice())
+	t.Equal(splitSingle.Len(), 1)
+	t.Equal(splitSingle[0], #"C:\only.txt"#)
+
+	// MessageBox flags and return mapping
+	let flags = BuildWin32MessageBoxFlags(.Warning, .YesNoCancel, 2)
+	t.Equal(flags as I64, 0x00000133) // MB_YESNOCANCEL (0x3) | MB_ICONWARNING (0x30) | MB_DEFBUTTON2 (0x100)
+	t.Equal(MapWin32MessageBoxResult(1, .OkCancel).ToString(), "ok")
+	t.Equal(MapWin32MessageBoxResult(2, .OkCancel).ToString(), "cancel")
+	t.Equal(MapWin32MessageBoxResult(6, .YesNo).ToString(), "yes")
+	t.Equal(MapWin32MessageBoxResult(7, .YesNo).ToString(), "no")
+
+	// Exact Win32 SDK ABI struct sizes
+	let expectedOfn = if BuildTarget.POINTER_WIDTH >= 64 {
+		152
+	} else {
+		88
+	}
+	t.Equal(OpenFileNameWSize(), expectedOfn)
+	if BuildTarget.POINTER_WIDTH >= 64 {
+		t.Equal(NotifyIconDataWSize(), 976)
+	} else {
+		t.Assert(NotifyIconDataWSize() >= 952)
+	}
+
+	let b64 = CopyUtf16ToBuf64("Tooltip Title")
+	t.Equal(DecodeUtf16LeNul(b64.AsSlice()), "Tooltip Title")
+	let b128 = CopyUtf16ToBuf128("Tray Tip")
+	t.Equal(DecodeUtf16LeNul(b128.AsSlice()), "Tray Tip")
+	let b256 = CopyUtf16ToBuf256("Notification Body")
+	t.Equal(DecodeUtf16LeNul(b256.AsSlice()), "Notification Body")
+}
+
+@Test
+fun TestMockAndAutoFallbackBackends(t: ^testing.Test) {
+	let mock = MockDialogBackend.New()
+	mock.SetOpenFileResponse(.Some("/tmp/picked.lin"))
+	mock.SetOpenFilesResponse(["/tmp/1.lin", "/tmp/2.lin"])
+	mock.SetSaveFileResponse(.Some("/tmp/out.lin"))
+	mock.SetSelectFolderResponse(.Some("/tmp/dir"))
+	mock.SetMessageBoxResponse(.Yes)
+	mock.SetInputBoxResponse(.Some("alice"))
+	mock.SetPasswordBoxResponse(.Some("s3cr3t"))
+	mock.SetColorChooserResponse(.Some(ColorRgb{
+		r: 10u8
+		g: 20u8
+		b: 30u8
+		hex: "#0A141E"
+	}))
+
+	let backend: dyn DialogBackend = mock
+	match backend.OpenFile(OpenFileOptions.New().WithTitle("Open")) {
+		.Ok(.Some(p)) => t.Equal(p, "/tmp/picked.lin")
+		_ => t.Assert(false)
+	}
+	match backend.OpenFiles(OpenFileOptions.New().WithTitle("Open Many")) {
+		.Ok(list) => t.Equal(list.Len(), 2)
+		.Err(_) => t.Assert(false)
+	}
+	match backend.SaveFile(SaveFileOptions.New().WithTitle("Save")) {
+		.Ok(.Some(p)) => t.Equal(p, "/tmp/out.lin")
+		_ => t.Assert(false)
+	}
+	match backend.SelectFolder(FolderOptions.New().WithTitle("Dir")) {
+		.Ok(.Some(p)) => t.Equal(p, "/tmp/dir")
+		_ => t.Assert(false)
+	}
+	match backend.MessageBox(MessageBoxOptions.New("Confirm", "Proceed?")) {
+		.Ok(btn) => t.Equal(btn.ToString(), "yes")
+		.Err(_) => t.Assert(false)
+	}
+	match backend.InputBox(InputBoxOptions.New("Name", "Who?")) {
+		.Ok(.Some(v)) => t.Equal(v, "alice")
+		_ => t.Assert(false)
+	}
+	match backend.PasswordBox(InputBoxOptions.New("Auth", "Pass")) {
+		.Ok(.Some(v)) => t.Equal(v, "s3cr3t")
+		_ => t.Assert(false)
+	}
+	match backend.ColorChooser(ColorChooserOptions.New("Color")) {
+		.Ok(.Some(c)) => t.Equal(c.hex, "#0A141E")
+		_ => t.Assert(false)
+	}
+	match backend.Notify(NotifyOptions.New("Hi", "Body")) {
+		.Ok(_) => t.Assert(true)
+		.Err(_) => t.Assert(false)
+	}
+	match backend.Beep() {
+		.Ok(_) => t.Assert(true)
+		.Err(_) => t.Assert(false)
+	}
+	t.Equal(mock.CallCount(), 10)
+	match mock.LastCall() {
+		.Some(c) => t.Equal(c.op, "Beep")
+		.None => t.Assert(false)
+	}
+
+	// PasswordBox call recorded flag=true
+	let calls = mock.Calls()
+	t.Equal(calls[6].op, "PasswordBox")
+	t.Assert(calls[6].flag)
+
+	// AutoFallbackBackend: primary .LibraryNotFound triggers fallback
+	let primary = MockDialogBackend.New()
+	let fallback = MockDialogBackend.New()
+	fallback.SetOpenFileResponse(.Some("/fallback/file.txt"))
+	primary.SetNextError(DialogError.LibraryNotFound("missing tinyfd"))
+	let auto = AutoFallbackBackend.WithBackends(primary, fallback)
+	match auto.OpenFile(OpenFileOptions.New().WithTitle("Auto")) {
+		.Ok(.Some(p)) => t.Equal(p, "/fallback/file.txt")
+		_ => t.Assert(false)
+	}
+	t.Equal(primary.CallCount(), 1)
+	t.Equal(fallback.CallCount(), 1)
+
+	// AutoFallbackBackend: primary succeeds -> fallback NOT called
+	primary.Reset()
+	fallback.Reset()
+	primary.SetOpenFileResponse(.Some("/primary/file.txt"))
+	match auto.OpenFile(OpenFileOptions.New().WithTitle("Primary")) {
+		.Ok(.Some(p)) => t.Equal(p, "/primary/file.txt")
+		_ => t.Assert(false)
+	}
+	t.Equal(primary.CallCount(), 1)
+	t.Equal(fallback.CallCount(), 0)
+
+	// AutoFallbackBackend: non-LibraryNotFound error propagates without calling fallback
+	primary.Reset()
+	fallback.Reset()
+	primary.InjectError("Notify", DialogError.BackendFailed("boom"))
+	match auto.Notify(NotifyOptions.New("T", "M")) {
+		.Ok(_) => t.Assert(false)
+		.Err(e) => t.Equal(e.kind.ToString(), "backend failed")
+	}
+	t.Equal(primary.CallCount(), 1)
+	t.Equal(fallback.CallCount(), 0)
+
+	// AutoFallbackBackend: SymbolNotFound propagates without calling fallback
+	primary.Reset()
+	fallback.Reset()
+	primary.InjectError("Beep", DialogError.SymbolNotFound("missing beep"))
+	match auto.Beep() {
+		.Ok(_) => t.Assert(false)
+		.Err(e) => t.Equal(e.kind.ToString(), "symbol not found")
+	}
+	t.Equal(fallback.CallCount(), 0)
+
+	// TrayIcon SetItemLabel & SetMenu validation
+	var tray = match TrayIcon.Create(TrayConfig.New("icon.png").AddItem(TrayMenuItem.Item("a", "Alpha"))) {
+		.Ok(ic) => ic
+		.Err(_) => {
+			t.Assert(false)
+			return
+		}
+	}
+	match tray.SetItemLabel("a", "Beta") {
+		.Ok(found) => t.Assert(found)
+		.Err(_) => t.Assert(false)
+	}
+	match tray.Config().FindItem("a") {
+		.Some(it) => t.Equal(it.label, "Beta")
+		.None => t.Assert(false)
+	}
+	match tray.SetItemLabel("a", "-") {
+		.Ok(_) => t.Assert(false)
+		.Err(e) => t.Equal(e.kind.ToString(), "invalid menu")
+	}
+	match tray.SetMenu([TrayMenuItem.Item("x", "One"), TrayMenuItem.Item("y", "Two")]) {
+		.Ok(_) => t.Assert(true)
+		.Err(_) => t.Assert(false)
+	}
+	t.Equal(tray.Config().FlattenItemIds().Len(), 2)
+	t.Equal(tray.PollEvents().Len(), 0)
+}

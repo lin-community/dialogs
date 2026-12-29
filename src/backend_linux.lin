@@ -1,0 +1,222 @@
+//! Zero-external-DLL Linux native dialog backend using argv-only `zenity` / `kdialog` / `notify-send`.
+
+@file:When(BuildTarget.OS == .Linux)
+
+import std.process
+
+/// Linux native dialog backend executing `zenity`, `kdialog`, or `notify-send` via argv only (no shell).
+pub struct LinuxNativeBackend {}
+
+def LinuxNativeBackend {
+	pub fun New() -> LinuxNativeBackend {
+		LinuxNativeBackend{}
+	}
+}
+
+/// Returns the default zero-DLL native backend for Linux.
+pub fun PlatformNativeBackend() -> dyn DialogBackend {
+	LinuxNativeBackend.New()
+}
+
+fun RunArgv(program: String, args: List[String]) -> process.Output ! DialogError {
+	var cmd = process.Command.New(program)
+	var i: I64 = 0
+	for i < args.Len() {
+		cmd.Arg(args[i])
+		i += 1
+	}
+	match cmd.Output() {
+		.Ok(out) => .Ok(out)
+		.Err(e) => match e.kind {
+			.NotFound => .Err(DialogError.LibraryNotFound("command not found: " + program))
+			_ => .Err(DialogError.BackendFailed(program + " execution failed: " + e.ToString()))
+		}
+	}
+}
+
+fun RunZenityOrKdialog(zenityArgs: List[String], kdialogArgs: List[String]) -> process.Output ! DialogError {
+	match RunArgv("zenity", zenityArgs) {
+		.Ok(out) => .Ok(out)
+		.Err(e) => match e.kind {
+			.LibraryNotFound => RunArgv("kdialog", kdialogArgs)
+			_ => .Err(e)
+		}
+	}
+}
+
+def LinuxNativeBackend: DialogBackend {
+	pub fun Name(self) -> String {
+		"linux-zenity-kdialog"
+	}
+
+	pub fun OpenFile(self, opts: OpenFileOptions) -> ?String ! DialogError {
+		try opts.Validate()
+		let out = try RunZenityOrKdialog(BuildZenityOpenFileArgs(opts, false), BuildKdialogOpenFileArgs(opts, false))
+		if !out.IsSuccess() {
+			return .Ok(.None)
+		}
+		let path = TrimAscii(out.stdout)
+		if path.Len() == 0 {
+			.Ok(.None)
+		} else {
+			.Ok(.Some(path))
+		}
+	}
+
+	pub fun OpenFiles(self, opts: OpenFileOptions) -> List[String] ! DialogError {
+		try opts.Validate()
+		match RunArgv("zenity", BuildZenityOpenFileArgs(opts, true)) {
+			.Ok(out) => {
+				if !out.IsSuccess() {
+					return .Ok([])
+				}
+				.Ok(SplitMultiPaths(TrimAscii(out.stdout)))
+			}
+			.Err(e) => match e.kind {
+				.LibraryNotFound => {
+					let out = try RunArgv("kdialog", BuildKdialogOpenFileArgs(opts, true))
+					if !out.IsSuccess() {
+						return .Ok([])
+					}
+					.Ok(ParseMacosMultiPathsOutput(out.stdout))
+				}
+				_ => .Err(e)
+			}
+		}
+	}
+
+	pub fun SaveFile(self, opts: SaveFileOptions) -> ?String ! DialogError {
+		try opts.Validate()
+		let out = try RunZenityOrKdialog(BuildZenitySaveFileArgs(opts), BuildKdialogSaveFileArgs(opts))
+		if !out.IsSuccess() {
+			return .Ok(.None)
+		}
+		let path = TrimAscii(out.stdout)
+		if path.Len() == 0 {
+			.Ok(.None)
+		} else {
+			.Ok(.Some(path))
+		}
+	}
+
+	pub fun SelectFolder(self, opts: FolderOptions) -> ?String ! DialogError {
+		try opts.Validate()
+		let out = try RunZenityOrKdialog(BuildZenitySelectFolderArgs(opts), BuildKdialogSelectFolderArgs(opts))
+		if !out.IsSuccess() {
+			return .Ok(.None)
+		}
+		let path = TrimAscii(out.stdout)
+		if path.Len() == 0 {
+			.Ok(.None)
+		} else {
+			.Ok(.Some(path))
+		}
+	}
+
+	pub fun MessageBox(self, opts: MessageBoxOptions) -> DialogButton ! DialogError {
+		try opts.Validate()
+		match RunArgv("zenity", BuildZenityMessageBoxArgs(opts)) {
+			.Ok(out) => {
+				let extra = TrimAscii(out.stdout)
+				match opts.buttons {
+					.Ok => .Ok(.Ok)
+					.OkCancel => if out.IsSuccess() {
+						.Ok(.Ok)
+					} else {
+						.Ok(.Cancel)
+					}
+					.YesNo => if out.IsSuccess() { .Ok(.Yes) } else { .Ok(.No) }
+					.YesNoCancel => {
+						if extra == "No" {
+							.Ok(.No)
+						} else if out.IsSuccess() {
+							.Ok(.Yes)
+						} else {
+							.Ok(.Cancel)
+						}
+					}
+				}
+			}
+			.Err(e) => match e.kind {
+				.LibraryNotFound => {
+					let out = try RunArgv("kdialog", BuildKdialogMessageBoxArgs(opts))
+					match opts.buttons {
+						.Ok => .Ok(.Ok)
+						.OkCancel => if out.IsSuccess() {
+							.Ok(.Ok)
+						} else {
+							.Ok(.Cancel)
+						}
+						.YesNo => if out.status == 0 { .Ok(.Yes) } else { .Ok(.No) }
+						.YesNoCancel => {
+							if out.status == 0 {
+								.Ok(.Yes)
+							} else if out.status == 1 {
+								.Ok(.No)
+							} else {
+								.Ok(.Cancel)
+							}
+						}
+					}
+				}
+				_ => .Err(e)
+			}
+		}
+	}
+
+	pub fun InputBox(self, opts: InputBoxOptions) -> ?String ! DialogError {
+		try opts.Validate()
+		let out = try RunZenityOrKdialog(
+			BuildZenityInputBoxArgs(opts, opts.password),
+			BuildKdialogInputBoxArgs(opts, opts.password),
+		)
+		if !out.IsSuccess() {
+			return .Ok(.None)
+		}
+		let text = out.stdout
+		if text.EndsWith("\n") {
+			return .Ok(.Some(text.Slice(0, text.Len() - 1)))
+		}
+		.Ok(.Some(text))
+	}
+
+	pub fun PasswordBox(self, opts: InputBoxOptions) -> ?String ! DialogError {
+		self.InputBox(opts.WithPassword(true))
+	}
+
+	pub fun ColorChooser(self, opts: ColorChooserOptions) -> ?ColorRgb ! DialogError {
+		try opts.Validate()
+		let out = try RunZenityOrKdialog(BuildZenityColorChooserArgs(opts), BuildKdialogColorChooserArgs(opts))
+		if !out.IsSuccess() {
+			return .Ok(.None)
+		}
+		.Ok(ParseLinuxColorOutput(out.stdout))
+	}
+
+	pub fun Notify(self, opts: NotifyOptions) -> Unit ! DialogError {
+		try opts.Validate()
+		match RunArgv("notify-send", BuildNotifySendArgs(opts)) {
+			.Ok(out) => {
+				if out.IsSuccess() {
+					return .Ok(.())
+				}
+				.Err(DialogError.BackendFailed("notify-send failed: " + TrimAscii(out.stderr)))
+			}
+			.Err(e) => match e.kind {
+				.LibraryNotFound => {
+					let out = try RunZenityOrKdialog(BuildZenityNotifyArgs(opts), BuildKdialogNotifyArgs(opts))
+					if out.IsSuccess() {
+						.Ok(.())
+					} else {
+						.Err(DialogError.BackendFailed("notification fallback failed: " + TrimAscii(out.stderr)))
+					}
+				}
+				_ => .Err(e)
+			}
+		}
+	}
+
+	pub fun Beep(self) -> Unit ! DialogError {
+		.Err(DialogError.UnsupportedPlatform("Beep requires tinyfiledialogs on Linux fallback backend"))
+	}
+}
