@@ -30,9 +30,13 @@ fun ReadDylibStr(handle: dynload.DynHandle, symName: String) -> String {
 fun TestLiveTinyfdDylibAllSymbols(t: ^testing.Test) {
 	let libPath = match os.LookupEnv("LIN_DIALOGS_LIB") {
 		.Some(p) => TrimAscii(p)
-		.None => return
+		.None => {
+			t.Skip("LIN_DIALOGS_LIB not set")
+			return
+		}
 	}
 	if libPath.Len() == 0 {
+		t.Skip("LIN_DIALOGS_LIB is empty")
 		return
 	}
 	match LoadDialogLibraryFrom(libPath) {
@@ -55,7 +59,10 @@ fun TestLiveTinyfdDylibAllSymbols(t: ^testing.Test) {
 
 	let resetSym = match dynload.Sym(h, "test_tinyfd_reset") {
 		.Ok(s) => s
-		.Err(_) => return // Non-mock library loaded; skip mock-only assertions
+		.Err(_) => {
+			t.Skip("non-mock tinyfiledialogs library loaded; skipping mock-only assertions")
+			return
+		}
 	}
 	let resetFn = resetSym.AsFunc[() -> Unit]()
 	unsafe resetFn.Call()
@@ -182,9 +189,13 @@ fun TestLiveTinyfdDylibAllSymbols(t: ^testing.Test) {
 fun TestLiveTrayDylibAllSymbolsAndCallbacks(t: ^testing.Test) {
 	let libPath = match os.LookupEnv("LIN_TRAY_LIB") {
 		.Some(p) => TrimAscii(p)
-		.None => return
+		.None => {
+			t.Skip("LIN_TRAY_LIB not set")
+			return
+		}
 	}
 	if libPath.Len() == 0 {
+		t.Skip("LIN_TRAY_LIB is empty")
 		return
 	}
 	match LoadTrayLibraryFrom(libPath) {
@@ -207,7 +218,10 @@ fun TestLiveTrayDylibAllSymbolsAndCallbacks(t: ^testing.Test) {
 
 	let resetSym = match dynload.Sym(h, "test_tray_reset") {
 		.Ok(s) => s
-		.Err(_) => return
+		.Err(_) => {
+			t.Skip("non-mock libtray library loaded; skipping mock-only assertions")
+			return
+		}
 	}
 	let resetFn = resetSym.AsFunc[() -> Unit]()
 	unsafe resetFn.Call()
@@ -289,10 +303,18 @@ fun TestLiveTrayDylibAllSymbolsAndCallbacks(t: ^testing.Test) {
 
 @Test
 fun TestSingleRefDylibNoExtraOpen(t: ^testing.Test) {
-	// Ensures loader retains its own DynHandle (ISSUE-137) without requiring an extra dynload.Open.
+	// Ensures SafeRegistry retains its own DynHandle without requiring an extra dynload.Open.
 	let dlgPath = match os.LookupEnv("LIN_DIALOGS_LIB") {
 		.Some(p) => TrimAscii(p)
 		.None => ""
+	}
+	let trayPath = match os.LookupEnv("LIN_TRAY_LIB") {
+		.Some(p) => TrimAscii(p)
+		.None => ""
+	}
+	if dlgPath.Len() == 0 && trayPath.Len() == 0 {
+		t.Skip("neither LIN_DIALOGS_LIB nor LIN_TRAY_LIB is set")
+		return
 	}
 	if dlgPath.Len() > 0 {
 		match LoadDialogLibraryFrom(dlgPath) {
@@ -307,10 +329,6 @@ fun TestSingleRefDylibNoExtraOpen(t: ^testing.Test) {
 			.Ok(.Some(p)) => t.Equal(p, "/mock/single.png")
 			_ => t.Assert(false)
 		}
-	}
-	let trayPath = match os.LookupEnv("LIN_TRAY_LIB") {
-		.Some(p) => TrimAscii(p)
-		.None => ""
 	}
 	if trayPath.Len() > 0 {
 		match LoadTrayLibraryFrom(trayPath) {

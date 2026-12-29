@@ -132,6 +132,7 @@ fun RunWin32OpenFileBuffer(
 			hwndOwner: .None
 			hInstance: .None
 			lpstrFilter: if hasFilter {
+				// SAFETY: `filterW` is pinned by `fixed` and double-NUL-terminated UTF-16LE.
 				.Some(unsafe filterW.AsPtr())
 			} else {
 				.None
@@ -139,15 +140,18 @@ fun RunWin32OpenFileBuffer(
 			lpstrCustomFilter: .None
 			nMaxCustFilter: 0u32
 			nFilterIndex: if hasFilter { 1u32 } else { 0u32 }
+			// SAFETY: `fileBuf` is pinned by `fixed` with capacity `maxUnits` UTF-16 code units.
 			lpstrFile: .Some(unsafe fileBuf.AsPtr())
 			nMaxFile: maxUnits as U32
 			lpstrFileTitle: .None
 			nMaxFileTitle: 0u32
 			lpstrInitialDir: if hasDir {
+				// SAFETY: `initDirW` is pinned by `fixed` and NUL-terminated UTF-16LE.
 				.Some(unsafe initDirW.AsPtr())
 			} else {
 				.None
 			}
+			// SAFETY: `titleW` is pinned by `fixed` and NUL-terminated UTF-16LE.
 			lpstrTitle: .Some(unsafe titleW.AsPtr())
 			flags: flags
 			nFileOffset: 0u16
@@ -162,9 +166,11 @@ fun RunWin32OpenFileBuffer(
 		}
 		if isSave {
 			let saveFn = api.getSaveFileNameW
+			// SAFETY: `ofn` and all pinned UTF-16LE buffers remain valid for the synchronous Win32 `GetSaveFileNameW` call.
 			unsafe saveFn.Call(&ofn)
 		} else {
 			let openFn = api.getOpenFileNameW
+			// SAFETY: `ofn` and all pinned UTF-16LE buffers remain valid for the synchronous Win32 `GetOpenFileNameW` call.
 			unsafe openFn.Call(&ofn)
 		}
 	}
@@ -210,10 +216,12 @@ pub fun ShowWin32TrayNotify(title: String, message: String, kind: MessageBoxKind
 		hBalloonIcon: .None
 	}
 	let notifyFn = api.shellNotifyIconW
+	// SAFETY: `nid` is a stack-allocated `@ReprC` `NOTIFYICONDATAW` with matching `cbSize`.
 	let rc = unsafe notifyFn.Call(NIM_ADD, &nid)
 	if rc == 0 {
 		return .Err(DialogError.BackendFailed("Shell_NotifyIconW(NIM_ADD) returned 0"))
 	}
+	// SAFETY: Removes the transient tray notification icon added above.
 	_ = unsafe notifyFn.Call(NIM_DELETE, &nid)
 	.Ok(.())
 }
@@ -275,6 +283,7 @@ def WindowsNativeBackend: DialogBackend {
 		let flags = BuildWin32MessageBoxFlags(opts.kind, opts.buttons, opts.defaultButton)
 		let msgFn = api.messageBoxW
 		let rc = fixed (titleW, msgW) {
+			// SAFETY: `titleW` and `msgW` are pinned NUL-terminated UTF-16LE buffers for synchronous `MessageBoxW`.
 			unsafe msgFn.Call(.None, msgW.AsPtr(), titleW.AsPtr(), flags)
 		}
 		.Ok(MapWin32MessageBoxResult(rc, opts.buttons))
@@ -304,6 +313,7 @@ def WindowsNativeBackend: DialogBackend {
 		let api = try LoadWin32DialogApi()
 		match api.messageBeep {
 			.Some(beepFn) => {
+				// SAFETY: `MessageBeep(0)` plays the default system alert sound with no pointer arguments.
 				_ = unsafe beepFn.Call(0u32)
 				.Ok(.())
 			}

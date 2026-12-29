@@ -92,100 +92,29 @@ fun ResolveTinyfdApi(handle: dynload.DynHandle, path: String) -> ^TinyfdApi ! dy
 	})
 }
 
-struct ResolvedTinyfd {
-	api: ^TinyfdApi
-	handle: dynload.DynHandle
-}
+// SAFETY: Initialized once and never reassigned; internal state and handle retention are synchronized by dynload.SafeRegistry.
+unsafe var gDialogRegistry: dynload.SafeRegistry[^TinyfdApi] = dynload.SafeRegistry[^TinyfdApi].New()
 
-struct ResolvedTray {
-	api: ^TrayApi
-	handle: dynload.DynHandle
-}
-
-// WORKAROUND(lin): see LIN_ISSUES.md #ISSUE-137.
-// Bypasses dynload.SafeRegistry.LoadCandidates whose `defer { if !published { Close(handle) } }`
-// closes newly published handles on `return .Ok(state)` inside nested `match`/`for`.
-fun OpenAndResolveTinyfd(candidates: List[String]) -> ResolvedTinyfd ! DialogError {
-	if candidates.Len() == 0 {
-		return .Err(DialogError.LibraryNotFound("no dynamic library candidates supplied; set LIN_DIALOGS_LIB or install libtinyfiledialogs"))
-	}
-	var tried = ""
-	var resolverErr: ?dynload.DynError = .None
-	var openErr: ?dynload.DynError = .None
-	var i: I64 = 0
-	for i < candidates.Len() {
-		let cand = candidates[i]
-		if tried != "" {
-			tried = tried + ", "
-		}
-		tried = tried + cand
-		match dynload.Open(cand) {
-			.Ok(handle) => {
-				match ResolveTinyfdApi(handle, cand) {
-					.Ok(api) => return .Ok(ResolvedTinyfd{ api: api; handle: handle })
-					.Err(err) => {
-						dynload.Close(handle)
-						if resolverErr == .None {
-							resolverErr = .Some(err)
-						}
-					}
-				}
-			}
-			.Err(err) => {
-				if openErr == .None {
-					openErr = .Some(err)
-				}
-			}
-		}
-		i += 1
-	}
-	if let .Some(err) = resolverErr {
-		return .Err(MapDialogDynError(dynload.DynError.New(err.kind, err.message + " (tried: " + tried + ")")))
-	}
-	if let .Some(err) = openErr {
-		return .Err(MapDialogDynError(dynload.DynError.New(err.kind, err.message + " (tried: " + tried + ")")))
-	}
-	.Err(DialogError.LibraryNotFound("no dynamic library candidate succeeded (tried: " + tried + "); set LIN_DIALOGS_LIB or install libtinyfiledialogs"))
-}
-
-// SAFETY: Initialized once and never reassigned; access is serialized by gDialogLock.
-unsafe var gDialogLock: dynload.LoaderLock = dynload.LoaderLock.New()
-// SAFETY: Initialized once and never reassigned; access is serialized by gDialogLock.
-unsafe var gDialogApi: ?^TinyfdApi = .None
-// SAFETY: Initialized once and never reassigned; retains open handles for process lifetime.
-unsafe var gDialogHandles: List[dynload.DynHandle] = []
-
-fun DialogLock() -> dynload.LoaderLock {
-	// SAFETY: Returns immutable global LoaderLock handle; synchronization is internal.
-	unsafe gDialogLock
+fun DialogRegistry() -> dynload.SafeRegistry[^TinyfdApi] {
+	// SAFETY: Returns immutable global SafeRegistry handle; all mutations are synchronized internally.
+	unsafe gDialogRegistry
 }
 
 fun LoadTinyfdApi(overridePath: String) -> ^TinyfdApi ! DialogError {
-	let lock = DialogLock()
-	lock.Acquire()
-	defer {
-		lock.Release()
-	}
+	let reg = DialogRegistry()
 	if overridePath.Len() == 0 {
-		// SAFETY: Caller holds gDialogLock.
-		if let .Some(cached) = unsafe gDialogApi {
+		if let .Some(cached) = reg.Current() {
 			return .Ok(cached)
 		}
-		let res = try OpenAndResolveTinyfd(CandidateDialogLibraryPaths(""))
-		// SAFETY: Caller holds gDialogLock; retain handle so cached C pointers stay mapped.
-		unsafe {
-			gDialogHandles.Push(res.handle)
-			gDialogApi = .Some(res.api)
+		return match reg.LoadCandidates(CandidateDialogLibraryPaths(""), ResolveTinyfdApi) {
+			.Ok(api) => .Ok(api)
+			.Err(err) => .Err(MapDialogDynError(err))
 		}
-		return .Ok(res.api)
 	}
-	let res = try OpenAndResolveTinyfd(CandidateDialogLibraryPaths(overridePath))
-	// SAFETY: Caller holds gDialogLock; previous handles remain mapped in gDialogHandles.
-	unsafe {
-		gDialogHandles.Push(res.handle)
-		gDialogApi = .Some(res.api)
+	match reg.LoadCandidates(CandidateDialogLibraryPaths(overridePath), ResolveTinyfdApi) {
+		.Ok(api) => .Ok(api)
+		.Err(err) => .Err(MapDialogDynError(err))
 	}
-	.Ok(res.api)
 }
 
 /// Explicitly loads the `tinyfiledialogs` shared library from `path` and caches it as the active dialog backend.
@@ -207,16 +136,7 @@ pub fun IsDialogLibraryAvailable() -> Bool {
 
 /// Returns the loaded `tinyfiledialogs` shared library path, or `""` if none is loaded.
 pub fun LoadedDialogLibraryPath() -> String {
-	let lock = DialogLock()
-	lock.Acquire()
-	defer {
-		lock.Release()
-	}
-	// SAFETY: Caller holds gDialogLock.
-	match unsafe gDialogApi {
-		.Some(api) => api.path
-		.None => ""
-	}
+	DialogRegistry().CurrentPath()
 }
 
 // --- libtray C API Function Table ---
@@ -244,88 +164,29 @@ fun ResolveTrayApi(handle: dynload.DynHandle, path: String) -> ^TrayApi ! dynloa
 	})
 }
 
-// WORKAROUND(lin): see LIN_ISSUES.md #ISSUE-137.
-fun OpenAndResolveTray(candidates: List[String]) -> ResolvedTray ! DialogError {
-	if candidates.Len() == 0 {
-		return .Err(DialogError.LibraryNotFound("no dynamic library candidates supplied; set LIN_TRAY_LIB or install libtray"))
-	}
-	var tried = ""
-	var resolverErr: ?dynload.DynError = .None
-	var openErr: ?dynload.DynError = .None
-	var i: I64 = 0
-	for i < candidates.Len() {
-		let cand = candidates[i]
-		if tried != "" {
-			tried = tried + ", "
-		}
-		tried = tried + cand
-		match dynload.Open(cand) {
-			.Ok(handle) => {
-				match ResolveTrayApi(handle, cand) {
-					.Ok(api) => return .Ok(ResolvedTray{ api: api; handle: handle })
-					.Err(err) => {
-						dynload.Close(handle)
-						if resolverErr == .None {
-							resolverErr = .Some(err)
-						}
-					}
-				}
-			}
-			.Err(err) => {
-				if openErr == .None {
-					openErr = .Some(err)
-				}
-			}
-		}
-		i += 1
-	}
-	if let .Some(err) = resolverErr {
-		return .Err(MapTrayDynError(dynload.DynError.New(err.kind, err.message + " (tried: " + tried + ")")))
-	}
-	if let .Some(err) = openErr {
-		return .Err(MapTrayDynError(dynload.DynError.New(err.kind, err.message + " (tried: " + tried + ")")))
-	}
-	.Err(DialogError.LibraryNotFound("no dynamic library candidate succeeded (tried: " + tried + "); set LIN_TRAY_LIB or install libtray"))
-}
+// SAFETY: Initialized once and never reassigned; internal state and handle retention are synchronized by dynload.SafeRegistry.
+unsafe var gTrayRegistry: dynload.SafeRegistry[^TrayApi] = dynload.SafeRegistry[^TrayApi].New()
 
-// SAFETY: Initialized once and never reassigned; access is serialized by gTrayLock.
-unsafe var gTrayLock: dynload.LoaderLock = dynload.LoaderLock.New()
-// SAFETY: Initialized once and never reassigned; access is serialized by gTrayLock.
-unsafe var gTrayApi: ?^TrayApi = .None
-// SAFETY: Initialized once and never reassigned; retains open handles for process lifetime.
-unsafe var gTrayHandles: List[dynload.DynHandle] = []
-
-fun TrayLock() -> dynload.LoaderLock {
-	// SAFETY: Returns immutable global LoaderLock handle; synchronization is internal.
-	unsafe gTrayLock
+fun TrayRegistry() -> dynload.SafeRegistry[^TrayApi] {
+	// SAFETY: Returns immutable global SafeRegistry handle; all mutations are synchronized internally.
+	unsafe gTrayRegistry
 }
 
 fun LoadTrayApi(overridePath: String) -> ^TrayApi ! DialogError {
-	let lock = TrayLock()
-	lock.Acquire()
-	defer {
-		lock.Release()
-	}
+	let reg = TrayRegistry()
 	if overridePath.Len() == 0 {
-		// SAFETY: Caller holds gTrayLock.
-		if let .Some(cached) = unsafe gTrayApi {
+		if let .Some(cached) = reg.Current() {
 			return .Ok(cached)
 		}
-		let res = try OpenAndResolveTray(CandidateTrayLibraryPaths(""))
-		// SAFETY: Caller holds gTrayLock; retain handle so cached C pointers stay mapped.
-		unsafe {
-			gTrayHandles.Push(res.handle)
-			gTrayApi = .Some(res.api)
+		return match reg.LoadCandidates(CandidateTrayLibraryPaths(""), ResolveTrayApi) {
+			.Ok(api) => .Ok(api)
+			.Err(err) => .Err(MapTrayDynError(err))
 		}
-		return .Ok(res.api)
 	}
-	let res = try OpenAndResolveTray(CandidateTrayLibraryPaths(overridePath))
-	// SAFETY: Caller holds gTrayLock; previous handles remain mapped in gTrayHandles.
-	unsafe {
-		gTrayHandles.Push(res.handle)
-		gTrayApi = .Some(res.api)
+	match reg.LoadCandidates(CandidateTrayLibraryPaths(overridePath), ResolveTrayApi) {
+		.Ok(api) => .Ok(api)
+		.Err(err) => .Err(MapTrayDynError(err))
 	}
-	.Ok(res.api)
 }
 
 /// Explicitly loads the `libtray` shared library from `path` and caches it as the active tray backend.
@@ -347,16 +208,7 @@ pub fun IsTrayLibraryAvailable() -> Bool {
 
 /// Returns the loaded `libtray` shared library path, or `""` if none is loaded.
 pub fun LoadedTrayLibraryPath() -> String {
-	let lock = TrayLock()
-	lock.Acquire()
-	defer {
-		lock.Release()
-	}
-	// SAFETY: Caller holds gTrayLock.
-	match unsafe gTrayApi {
-		.Some(api) => api.path
-		.None => ""
-	}
+	TrayRegistry().CurrentPath()
 }
 
 /// Returns a summary of the current host platform and dynamic backend availability.

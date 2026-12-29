@@ -17,10 +17,10 @@ struct CPatternArray {
 	cStrings: List[*ffi.CVoid]
 }
 
-fun AllocCPatterns(patterns: List[String]) -> CPatternArray {
+fun AllocCPatterns(patterns: List[String]) -> CPatternArray ! DialogError {
 	let n = patterns.Len()
 	if n == 0 {
-		return CPatternArray{ ptr: .None; count: 0; cStrings: [] }
+		return .Ok(CPatternArray{ ptr: .None; count: 0; cStrings: [] })
 	}
 	// SAFETY: n > 0, so allocates space for n C string pointers freed later by FreeCPatterns.
 	let raw = (unsafe alloc.Alloc[U8](n * SizeOf[USize]())) as *ffi.CVoid
@@ -30,7 +30,10 @@ fun AllocCPatterns(patterns: List[String]) -> CPatternArray {
 	for i < n {
 		let cs = match sffi.ToCString(patterns[i]) {
 			.Some(p) => p
-			.None => panic "pattern contains interior NUL byte"
+			.None => {
+				FreeCPatterns(CPatternArray{ ptr: .Some(raw); count: i as I32; cStrings: cStrings })
+				return .Err(DialogError.New(.InvalidArgument, "filter pattern contains interior NUL byte"))
+			}
 		}
 		cStrings.Push(cs as *ffi.CVoid)
 		// SAFETY: i < n is within the allocated slots buffer; cs is retained in cStrings until FreeCPatterns frees it.
@@ -39,7 +42,7 @@ fun AllocCPatterns(patterns: List[String]) -> CPatternArray {
 		}
 		i += 1
 	}
-	CPatternArray{ ptr: .Some(raw); count: n as I32; cStrings: cStrings }
+	.Ok(CPatternArray{ ptr: .Some(raw); count: n as I32; cStrings: cStrings })
 }
 
 fun FreeCPatterns(arr: CPatternArray) {
@@ -75,13 +78,13 @@ fun RunTinyfdOpenFileRaw(opts: OpenFileOptions, allowMultiple: Bool) -> ?String 
 		unsafe alloc.Free(cDef as *ffi.CVoid)
 	}
 
-	let cPats = AllocCPatterns(patterns)
+	let cPats = try AllocCPatterns(patterns)
 	defer {
 		FreeCPatterns(cPats)
 	}
 
 	let cDescOpt: ?*U8 = if desc.Len() > 0 {
-		sffi.ToCString(desc)
+		.Some(try ToCStringOrErr(desc))
 	} else {
 		.None
 	}
@@ -146,13 +149,13 @@ pub fun SaveFile(opts: SaveFileOptions) -> ?String ! DialogError {
 		unsafe alloc.Free(cDef as *ffi.CVoid)
 	}
 
-	let cPats = AllocCPatterns(patterns)
+	let cPats = try AllocCPatterns(patterns)
 	defer {
 		FreeCPatterns(cPats)
 	}
 
 	let cDescOpt: ?*U8 = if desc.Len() > 0 {
-		sffi.ToCString(desc)
+		.Some(try ToCStringOrErr(desc))
 	} else {
 		.None
 	}
@@ -296,7 +299,7 @@ pub fun InputBox(opts: InputBoxOptions) -> ?String ! DialogError {
 	let cDefOpt: ?*U8 = if opts.password {
 		.None
 	} else {
-		sffi.ToCString(SanitizeDialogText(opts.defaultInput))
+		.Some(try ToCStringOrErr(SanitizeDialogText(opts.defaultInput)))
 	}
 	defer {
 		if let .Some(p) = cDefOpt {
@@ -340,7 +343,7 @@ pub fun ColorChooser(opts: ColorChooserOptions) -> ?ColorRgb ! DialogError {
 		unsafe alloc.Free(cTitle as *ffi.CVoid)
 	}
 	let cHexOpt: ?*U8 = if opts.defaultHex.Len() > 0 {
-		sffi.ToCString(opts.defaultHex)
+		.Some(try ToCStringOrErr(opts.defaultHex))
 	} else {
 		.None
 	}

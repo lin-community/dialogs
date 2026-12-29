@@ -1,6 +1,6 @@
 [package]
 name = "dialogs"
-version = "0.1.6"
+version = "0.1.7"
 lin = ">=0.22.0-rc.1"
 entry = "src"
 description = "Cross-platform native file dialogs, message boxes, desktop notifications, and system tray bindings for Lin via dynload."
@@ -8,4 +8,4 @@ description_zh = "基于 dynload 动态加载的跨平台原生文件对话框�
 license = "Apache-2.0"
 
 [dependencies]
-"lin-community/dynload" = ">=0.1.2"
+"lin-community/dynload" = ">=0.1.6"

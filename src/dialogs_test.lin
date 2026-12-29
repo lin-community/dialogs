@@ -286,7 +286,13 @@ fun TestCAbiMarshalingAndBufferCleanup(t: ^testing.Test) {
 
 	// Exercise C pattern array allocation, reading back C strings, and freeing cleanly
 	let pats: List[String] = ["*.png", "*.jpg"]
-	let cPats = AllocCPatterns(pats)
+	let cPats = match AllocCPatterns(pats) {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail("AllocCPatterns failed: " + e.ToString())
+			return
+		}
+	}
 	t.Equal(cPats.count, 2)
 	match cPats.ptr {
 		.Some(raw) => {
@@ -308,7 +314,13 @@ fun TestCAbiMarshalingAndBufferCleanup(t: ^testing.Test) {
 		.AddItem(TrayMenuItem.Item("show", "Show"))
 		.AddItem(TrayMenuItem.Submenu("more", "More", [TrayMenuItem.Checkbox("flag", "Enabled", true)]))
 		.AddItem(TrayMenuItem.Separator())
-	let buf = BuildNativeTrayBuffer(cfg)
+	let buf = match BuildNativeTrayBuffer(cfg) {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail("BuildNativeTrayBuffer failed: " + e.ToString())
+			return
+		}
+	}
 	// SAFETY: buf holds valid NUL-terminated strings and a sentinel-terminated menu array freed after this block.
 	unsafe {
 		let trayVal = buf.cTray[0]
@@ -496,5 +508,39 @@ fun TestColorChooserOptionsValidationAndHeadless(t: ^testing.Test) {
 			.Ok(_) => t.Assert(false)
 			.Err(e) => t.Equal(e.kind.ToString(), "library not found")
 		}
+	}
+}
+
+@Test
+fun TestFailClosedOnInteriorNulWithoutPanic(t: ^testing.Test) {
+	// AllocCPatterns must free prior allocations and return .Err on interior NUL (never panic).
+	match AllocCPatterns(["*.png", "bad\0pat", "*.jpg"]) {
+		.Ok(arr) => {
+			FreeCPatterns(arr)
+			t.Fail("expected InvalidArgument for NUL filter pattern")
+		}
+		.Err(e) => t.Equal(e.kind.ToString(), "invalid argument")
+	}
+
+	// BuildNativeTrayBuffer must return .Err on interior NUL in iconPath (never panic).
+	let badIconCfg = TrayConfig.New("/app/bad\0icon.png").AddItem(TrayMenuItem.Item("ok", "OK"))
+	match BuildNativeTrayBuffer(badIconCfg) {
+		.Ok(buf) => {
+			FreeNativeTrayBuffer(buf)
+			t.Fail("expected InvalidMenu for NUL icon path")
+		}
+		.Err(e) => t.Equal(e.kind.ToString(), "invalid menu")
+	}
+
+	// BuildNativeTrayBuffer must return .Err on interior NUL in menu label or nested submenu label.
+	let badLabelCfg = TrayConfig.New("/app/icon.png")
+		.AddItem(TrayMenuItem.Item("good", "Good"))
+		.AddItem(TrayMenuItem.Submenu("sub", "Sub", [TrayMenuItem.Item("bad", "Bad\0Label")]))
+	match BuildNativeTrayBuffer(badLabelCfg) {
+		.Ok(buf) => {
+			FreeNativeTrayBuffer(buf)
+			t.Fail("expected InvalidMenu for NUL submenu label")
+		}
+		.Err(e) => t.Equal(e.kind.ToString(), "invalid menu")
 	}
 }

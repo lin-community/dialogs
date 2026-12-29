@@ -27,13 +27,16 @@ struct CTrayClickCtx {
 /// Bare C ABI callback invoked by `libtray` when a menu item is clicked.
 @NoGC
 fun TrayMenuCallbackTrampoline(menu: *CTrayMenu) {
+	// SAFETY: Null-guard before dereferencing C pointer supplied by libtray callback.
 	if unsafe { menu as USize == 0usize } {
 		return
 	}
+	// SAFETY: `menu` is non-null and points to a live `CTrayMenu` built by `AllocCMenuArray`.
 	let rawCtx = unsafe { (*menu).context }
 	match rawCtx {
 		.Some(p) => {
 			let ctx = p as *CTrayClickCtx
+			// SAFETY: `ctx` and `(*ctx).queue` live in `NativeTrayBuffer.allocs` until `tray_exit` completes.
 			unsafe {
 				let q = (*ctx).queue
 				if (*q).count < TRAY_EVENT_QUEUE_CAP {
@@ -379,7 +382,7 @@ fun AllocCMenuArray(
 	itemIds: List[String],
 	cbPtr: *ffi.CVoid,
 	allocs: List[*ffi.CVoid],
-) -> *CTrayMenu {
+) -> *CTrayMenu ! DialogError {
 	let count = items.Len() + 1 // null-terminated sentinel entry
 	let elemSize = SizeOf[CTrayMenu]()
 	// SAFETY: Allocates count * SizeOf[CTrayMenu]() bytes (count >= 1), tracked in allocs for cleanup in FreeNativeTrayBuffer.
@@ -393,11 +396,11 @@ fun AllocCMenuArray(
 		let label = if it.isSeparator { "-" } else { it.label }
 		let cText = match sffi.ToCString(label) {
 			.Some(p) => p
-			.None => panic "tray menu label contains interior NUL byte"
+			.None => return .Err(DialogError.InvalidMenu("tray menu label contains interior NUL byte"))
 		}
 		allocs.Push(cText as *ffi.CVoid)
 		let subPtr: ?*CTrayMenu = if it.children.Len() > 0 {
-			.Some(AllocCMenuArray(it.children, eventQueue, itemIds, cbPtr, allocs))
+			.Some(try AllocCMenuArray(it.children, eventQueue, itemIds, cbPtr, allocs))
 		} else {
 			.None
 		}
@@ -410,6 +413,7 @@ fun AllocCMenuArray(
 			let rawCtx = (unsafe alloc.Alloc[U8](SizeOf[CTrayClickCtx]())) as *ffi.CVoid
 			allocs.Push(rawCtx)
 			let ctxPtr = rawCtx as *CTrayClickCtx
+			// SAFETY: `ctxPtr` points to the freshly allocated `CTrayClickCtx` slot above.
 			unsafe {
 				ctxPtr[0] = CTrayClickCtx{ queue: eventQueue; itemIndex: idx }
 			}
@@ -438,7 +442,7 @@ fun AllocCMenuArray(
 		i += 1
 	}
 	// Sentinel entry (zero-initialized by Alloc, text = None).
-	arr
+	.Ok(arr)
 }
 
 fun DrainNativeTrayEvents(buf: NativeTrayBuffer, out: List[String]) {
@@ -457,13 +461,23 @@ fun DrainNativeTrayEvents(buf: NativeTrayBuffer, out: List[String]) {
 	}
 }
 
-fun BuildNativeTrayBuffer(cfg: TrayConfig) -> NativeTrayBuffer {
+fun FreeAllocsList(allocs: List[*ffi.CVoid]) {
+	var i: I64 = 0
+	for i < allocs.Len() {
+		// SAFETY: Each pointer in allocs was allocated by alloc.Alloc or sffi.ToCString and is freed once.
+		unsafe alloc.Free(allocs[i])
+		i += 1
+	}
+}
+
+fun BuildNativeTrayBuffer(cfg: TrayConfig) -> NativeTrayBuffer ! DialogError {
 	let allocs: List[*ffi.CVoid] = []
 	let itemIds: List[String] = []
 	// SAFETY: Allocates SizeOf[CTrayEventQueue]() bytes (zero-initialized by alloc.Alloc), tracked in allocs for cleanup.
 	let rawQueue = (unsafe alloc.Alloc[U8](SizeOf[CTrayEventQueue]())) as *ffi.CVoid
 	allocs.Push(rawQueue)
 	let eventQueue = rawQueue as *CTrayEventQueue
+	// SAFETY: `eventQueue` points to the freshly allocated `CTrayEventQueue` slot above.
 	unsafe {
 		eventQueue[0] = CTrayEventQueue{
 			head: 0
@@ -482,20 +496,29 @@ fun BuildNativeTrayBuffer(cfg: TrayConfig) -> NativeTrayBuffer {
 
 	let cIcon = match sffi.ToCString(NormalizePath(cfg.iconPath, HostOsName())) {
 		.Some(p) => p
-		.None => panic "tray icon path contains interior NUL byte"
+		.None => {
+			FreeAllocsList(allocs)
+			return .Err(DialogError.InvalidMenu("tray icon path contains interior NUL byte"))
+		}
 	}
 	allocs.Push(cIcon as *ffi.CVoid)
-	let cMenu = AllocCMenuArray(cfg.menu, eventQueue, itemIds, cbPtr, allocs)
+	let cMenu = match AllocCMenuArray(cfg.menu, eventQueue, itemIds, cbPtr, allocs) {
+		.Ok(m) => m
+		.Err(e) => {
+			FreeAllocsList(allocs)
+			return .Err(e)
+		}
+	}
 	// SAFETY: cTray points to a freshly allocated CTray buffer; cIcon and cMenu remain valid in allocs until FreeNativeTrayBuffer.
 	unsafe {
 		cTray[0] = CTray{ icon: .Some(cIcon); menu: .Some(cMenu) }
 	}
-	NativeTrayBuffer{
+	.Ok(NativeTrayBuffer{
 		cTray: cTray
 		eventQueue: eventQueue
 		itemIds: itemIds
 		allocs: allocs
-	}
+	})
 }
 
 fun FreeNativeTrayBuffer(buf: NativeTrayBuffer) {
@@ -618,7 +641,7 @@ def TrayIcon {
 	pub fun InitNative(var self) -> Unit ! DialogError {
 		try self.config.Validate()
 		let api = try LoadTrayApi("")
-		let buf = BuildNativeTrayBuffer(self.config)
+		let buf = try BuildNativeTrayBuffer(self.config)
 		let initFn = api.trayInit
 		// SAFETY: initFn was resolved from libtray with matching C ABI; buf.cTray and its allocations stay live during and after init.
 		let rc = unsafe initFn.Call(buf.cTray as *ffi.CVoid)
@@ -645,7 +668,7 @@ def TrayIcon {
 			.Some(a) => a
 			.None => return .Err(DialogError.TrayNotInitialized("missing tray native api handle"))
 		}
-		let nextBuf = BuildNativeTrayBuffer(self.config)
+		let nextBuf = try BuildNativeTrayBuffer(self.config)
 		let updFn = api.trayUpdate
 		// SAFETY: updFn was resolved from libtray with matching C ABI; nextBuf.cTray stays live across the call and replaces self.nativeBuf.
 		unsafe updFn.Call(nextBuf.cTray as *ffi.CVoid)
