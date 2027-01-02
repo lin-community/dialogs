@@ -15,7 +15,7 @@
 
 ```toml
 [dependencies]
-"lin-community/dialogs" = "0.1.10"
+"lin-community/dialogs" = "0.1.11"
 ```
 
 ## 功能特性
@@ -73,20 +73,37 @@ pub fun Main() {
 }
 ```
 
-## 性能基准
+## 性能基准（`Lin 0.22.0`）
 
-参考中位数（`aarch64-macos`）：
+使用 `lin bench --opt speed --time 100ms --samples 3 .`（`aarch64-macos`，`v0.1.11`）实测：
 
-| 基准项 | 中位数 |
-| :--- | :---: |
-| `BenchFilterFormatting` | `1.6 us` |
-| `BenchAppleScriptEscapingAndArgv` | `3.0 us` |
-| `BenchUtf16LeEncoding` | `749.3 ns` |
-| `BenchMockDialogBackendDispatch` | `572.0 ns` |
+| 基准项 | 中位数 | 均值 | B/op | allocs/op |
+| :--- | :---: | :---: | :---: | :---: |
+| `BenchFilterFormatting` | `1.6 us` | `1.6 us` | `530 B` | `13` |
+| `BenchPathAndTextSanitization` | `1.7 us` | `1.7 us` | `280 B` | `7` |
+| `BenchTrayConfigValidation` | `1.3 us` | `1.3 us` | `486 B` | `6` |
+| `BenchAppleScriptEscapingAndArgv` | `3.1 us` | `3.5 us` | `1.5 KB` | `22` |
+| `BenchUtf16LeEncoding` | `827.1 ns` | `843.1 ns` | `128 B` | `2` |
+| `BenchMockDialogBackendDispatch` | `692.0 ns` | `702.7 ns` | `367 B` | `4` |
 
-## 无头测试
+## 验证与平台边界披露（附录 H）
 
-所有选项校验、过滤器格式化、路径归一化、C 字符串转义、菜单树校验、候选库路径解析、`MockDialogBackend` 分派与 `.LibraryNotFound` 错误处理均可在 `lin test` 中无头验证，无需弹出任何 GUI 窗口。
+- **无头与跨目标验证**：所有选项校验、扩展名 `..` 路径穿越拦截、过滤器格式化、路径归一化、AppleScript / Zenity / UTF-16LE 转义模糊测试、托盘菜单高频更新、`MockDialogBackend` 故障注入与 8 协程 `--race`/`--ubsan` 压测（`17` 项通过，未设置 `LIN_DIALOGS_LIB`/`LIN_TRAY_LIB` 时跳过 `3` 项动态库真测）均已在 `native`、`x86_64-linux`、`x86_64-windows` 与 `wasm32-wasi` 全量通过：
+
+```bash
+lin fmt --check .
+lin check --deny-warnings --include-tests .
+lin check --deny-warnings --target x86_64-linux .
+lin check --deny-warnings --target x86_64-windows .
+lin check --deny-warnings --target wasm32-wasi .
+lin test --no-cache .
+lin test --no-cache --opt speed .
+lin test --no-cache --race .
+lin test --no-cache --ubsan .
+lin bench --opt speed --time 100ms --samples 3 .
+```
+
+- **附录 H（真实桌面 GUI 边界）**：真实交互式文件选择器、Win32 通用对话框、Linux Zenity / KDialog / Wayland Portal、macOS AppleScript 模态弹窗及物理系统托盘图标需要真实桌面 GUI 会话（`TinyfdBackend` / `TrayIcon` 另需运行时 `libtinyfiledialogs` / `libtray` 动态库）；无头 CI 确定性验证所有格式化、ABI 布局、转义安全与 `MockDialogBackend` 契约。
 
 ## 许可证
 

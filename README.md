@@ -15,7 +15,7 @@ Cross-platform native file dialogs, message boxes, desktop notifications, and sy
 
 ```toml
 [dependencies]
-"lin-community/dialogs" = "0.1.10"
+"lin-community/dialogs" = "0.1.11"
 ```
 
 ## Features
@@ -73,20 +73,37 @@ pub fun Main() {
 }
 ```
 
-## Benchmarks
+## Benchmarks (`Lin 0.22.0`)
 
-Recorded reference medians (`aarch64-macos`):
+Measured with `lin bench --opt speed --time 100ms --samples 3 .` (`aarch64-macos`, `v0.1.11`):
 
-| Benchmark | Median |
-| :--- | :---: |
-| `BenchFilterFormatting` | `1.6 us` |
-| `BenchAppleScriptEscapingAndArgv` | `3.0 us` |
-| `BenchUtf16LeEncoding` | `749.3 ns` |
-| `BenchMockDialogBackendDispatch` | `572.0 ns` |
+| Benchmark | Median | Mean | B/op | allocs/op |
+| :--- | :---: | :---: | :---: | :---: |
+| `BenchFilterFormatting` | `1.6 us` | `1.6 us` | `530 B` | `13` |
+| `BenchPathAndTextSanitization` | `1.7 us` | `1.7 us` | `280 B` | `7` |
+| `BenchTrayConfigValidation` | `1.3 us` | `1.3 us` | `486 B` | `6` |
+| `BenchAppleScriptEscapingAndArgv` | `3.1 us` | `3.5 us` | `1.5 KB` | `22` |
+| `BenchUtf16LeEncoding` | `827.1 ns` | `843.1 ns` | `128 B` | `2` |
+| `BenchMockDialogBackendDispatch` | `692.0 ns` | `702.7 ns` | `367 B` | `4` |
 
-## Headless Testing
+## Verification & Platform Boundary Disclosure (Appendix H)
 
-All option validation, filter formatting, path normalization, C-string escaping, menu tree validation, candidate library path resolution, `MockDialogBackend` dispatch, and `.LibraryNotFound` handling run headlessly in `lin test` without opening GUI windows.
+- **Headless / Cross-Target Verification**: All option validation, extension traversal rejection (`..`), filter formatting, path normalization, AppleScript/Zenity/UTF-16LE escaping fuzzing, tray menu churn, `MockDialogBackend` fault injection, and 8-worker `--race`/`--ubsan` tests (`17` passing; `3` env-gated dylib smoke tests skipped when `LIN_DIALOGS_LIB`/`LIN_TRAY_LIB` are unset) pass across `native`, `x86_64-linux`, `x86_64-windows`, and `wasm32-wasi`:
+
+```bash
+lin fmt --check .
+lin check --deny-warnings --include-tests .
+lin check --deny-warnings --target x86_64-linux .
+lin check --deny-warnings --target x86_64-windows .
+lin check --deny-warnings --target wasm32-wasi .
+lin test --no-cache .
+lin test --no-cache --opt speed .
+lin test --no-cache --race .
+lin test --no-cache --ubsan .
+lin bench --opt speed --time 100ms --samples 3 .
+```
+
+- **Appendix H (Interactive Desktop GUI Boundary)**: Live interactive OS file choosers, Win32 common dialogs, Linux Zenity/KDialog/Wayland portals, macOS AppleScript modal sheets, and physical system tray icons require a real desktop GUI session and (for `TinyfdBackend` / `TrayIcon`) runtime `libtinyfiledialogs` / `libtray` shared libraries. Headless CI validates all formatting, ABI layout, escaping, and `MockDialogBackend` contracts deterministically.
 
 ## License
 

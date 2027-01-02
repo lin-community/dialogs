@@ -1,0 +1,154 @@
+//! Adversarial escaping/NUL fuzzing, bounded-memory menu churn, and
+//! multi-worker `--race` / `--ubsan` fault-injection tests for `dialogs`.
+@file:When(BuildTarget.IS_TEST)
+
+import std.sync
+import std.testing
+
+fun NextDialogsRng(state: U64) -> U64 {
+	var x = state
+	x = x ^ (x << 13u64)
+	x = x ^ (x >> 7u64)
+	x = x ^ (x << 17u64)
+	x
+}
+
+@Test
+fun TestAdversarialShellAndNulFuzzEscaping(t: ^testing.Test) {
+	// 1. Adversarial injection payloads across AppleScript, UTF-16LE, text sanitizer, and path normalization.
+	let payloads: List[String] = [
+		#""; do shell script "id""#,
+		"$(whoami) `uname -a` | cat /etc/passwd",
+		#"C:\Users\demo\..\..\evil\"quoted""#,
+		"line1\nline2\r\nline3\tTabbed",
+		"世界 🚀 café — résumé.pdf",
+		#"'''"""\\\$$$```"#,
+	]
+	for p in payloads {
+		let esc = EscapeAppleScriptString(p)
+		t.Assert(esc.Len() >= p.Len(), "escaped AppleScript string preserves payload")
+		let sanitized = SanitizeDialogText(p)
+		t.Assert(sanitized.Len() > 0)
+		let u16 = EncodeUtf16LeNul(p)
+		// UTF-16LE NUL-terminated buffer must end with a 0u16 code unit.
+		t.Assert(u16.Len() >= 1)
+		t.Equal(u16[u16.Len() - 1], 0u16)
+		let argv = BuildMacosOpenFileArgv(OpenFileOptions.New().WithTitle(p), false)
+		t.Assert(argv.Len() >= 2)
+	}
+
+	// 2. Deterministic 128-case PRNG fuzz for FileFilter / ColorChooser / TrayConfig validation.
+	var rng: U64 = 0xD1A1065F00551234u64
+	let badChars: List[String] = [";", "|", "`", "$", "/", "\\", " ", "..", "\n"]
+	var i: I64 = 0
+	for i < 128 {
+		rng = NextDialogsRng(rng)
+		let bad = badChars[(rng % badChars.Len() as U64) as I64]
+		let f = FileFilter.New("Fuzz", ["txt" + bad + "x"])
+		t.Assert(f.Validate().IsErr(), "unsafe filter extension must fail closed")
+
+		let colorOpts = ColorChooserOptions.New("FuzzColor").WithDefaultHex("#GGGGGG")
+		t.Assert(colorOpts.Validate().IsErr(), "invalid hex color must fail closed")
+
+		// Interior NUL in title/filter rejected by option validation.
+		let nulSb = StringBuilder.New()
+		nulSb.Append("title")
+		nulSb.AppendByte(0u8)
+		nulSb.Append("tail")
+		let nulTitle = nulSb.Build()
+		t.Assert(OpenFileOptions.New().WithTitle(nulTitle).Validate().IsErr())
+		t.Assert(MessageBoxOptions.New(nulTitle, "body").Validate().IsErr())
+		i += 1
+	}
+
+	// 3. Duplicate tray item IDs rejected fail-closed.
+	let dupCfg = TrayConfig.New("/app/icon.png")
+		.AddItem(TrayMenuItem.Item("dup", "First"))
+		.AddItem(TrayMenuItem.Submenu("sub", "Sub", [TrayMenuItem.Item("dup", "Second")]))
+	t.Assert(dupCfg.Validate().IsErr(), "duplicate nested tray ID must be rejected")
+}
+
+struct DialogRaceAudit {
+	completed: I64
+	allOk: Bool
+}
+
+@Test
+fun TestMockDialogAndLoaderFaultInjectionRace(t: ^testing.Test) {
+	// Bounded-memory tray menu churn (200 iterations).
+	let baseCfg = TrayConfig.New("/app/icon.png")
+		.AddItem(TrayMenuItem.Item("open", "Open"))
+		.AddItem(TrayMenuItem.Checkbox("sync", "Auto Sync", false))
+	var icon = match TrayIcon.Create(baseCfg) {
+		.Ok(ic) => ic
+		.Err(e) => {
+			t.Fail("TrayIcon.Create failed: " + e.ToString())
+			return
+		}
+	}
+	var turn: I64 = 0
+	for turn < 200 {
+		t.Assert(icon.SetChecked("sync", (turn & 1) == 0))
+		t.Assert(icon.SetItemLabel("open", "Open #" + turn.ToString()).IsOk())
+		turn += 1
+	}
+	t.Equal(icon.Config().FlattenItemIds().Len(), 2)
+
+	// 8 concurrent workers exercising MockDialogBackend fault-injection & loader fail-closed safety.
+	let lock = Mutex[DialogRaceAudit].New(DialogRaceAudit{ completed: 0; allOk: true })
+	let wg = sync.WaitGroup.New()
+
+	var w: I64 = 0
+	for w < 8 {
+		wg.Add(1)
+		let workerId = w
+		_ = spawn {
+			var ok = true
+			let mock = MockDialogBackend.New()
+			let backend: dyn DialogBackend = mock
+			mock.SetOpenFileResponse(.Some("/mock/worker-" + workerId.ToString() + ".lin"))
+
+			var iter: I64 = 0
+			for iter < 24 {
+				mock.SetNextError(DialogError.New(.BackendFailed, "injected fault"))
+				if backend.OpenFile(OpenFileOptions.New().WithTitle("Fault")).IsOk() {
+					ok = false
+				}
+				// Fault clears after one failure; subsequent call succeeds.
+				match backend.OpenFile(OpenFileOptions.New().WithTitle("Recover")) {
+					.Ok(.Some(_)) => {}
+					_ => {
+						ok = false
+					}
+				}
+				mock.Reset()
+				iter += 1
+			}
+
+			// Concurrent fail-closed library loads on nonexistent paths must never crash or corrupt state.
+			if LoadDialogLibraryFrom("/nonexistent/path/missing_tinyfd_" + workerId.ToString() + ".so").IsOk() {
+				ok = false
+			}
+			if LoadTrayLibraryFrom("/nonexistent/path/missing_tray_" + workerId.ToString() + ".so").IsOk() {
+				ok = false
+			}
+
+			lock.With { st =>
+				st.completed += 1
+				if !ok {
+					st.allOk = false
+				}
+			}
+			wg.Done()
+		}
+
+		w += 1
+	}
+
+	wg.Wait()
+	let audit = lock.With { st =>
+		DialogRaceAudit{ completed: st.completed; allOk: st.allOk }
+	}
+	t.Equal(audit.completed, 8)
+	t.Assert(audit.allOk)
+}

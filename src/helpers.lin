@@ -97,6 +97,10 @@ pub fun IsSafeExtension(ext: String) -> Bool {
 	if ext == "*" {
 		return true
 	}
+	if ext.ByteAt(0) == b'.' || ext.ByteAt(ext.Len() - 1) == b'.' {
+		return false
+	}
+	var prevDot = false
 	var i: I64 = 0
 	for i < ext.Len() {
 		let b = ext.ByteAt(i)
@@ -104,6 +108,14 @@ pub fun IsSafeExtension(ext: String) -> Bool {
 			b == b'_' || b == b'+'
 		if !ok {
 			return false
+		}
+		if b == b'.' {
+			if prevDot {
+				return false
+			}
+			prevDot = true
+		} else {
+			prevDot = false
 		}
 		i += 1
 	}

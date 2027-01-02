@@ -11,6 +11,7 @@ fun ReadDylibI32(handle: dynload.DynHandle, symName: String) -> I32 {
 		.Err(e) => panic ("missing test symbol " + symName + ": " + e.ToString())
 	}
 	let fn = sym.AsFunc[() -> I32]()
+	// SAFETY: Test-only mock dylib exports `symName` with zero-argument `() -> I32` C ABI.
 	unsafe fn.Call()
 }
 
@@ -20,7 +21,9 @@ fun ReadDylibStr(handle: dynload.DynHandle, symName: String) -> String {
 		.Err(e) => panic ("missing test symbol " + symName + ": " + e.ToString())
 	}
 	let fn = sym.AsFunc[() -> ?*U8]()
+	// SAFETY: Test-only mock dylib exports `symName` returning NULL or a static NUL-terminated C string.
 	match unsafe fn.Call() {
+		// SAFETY: Non-null pointer returned by the mock dylib points to a valid NUL-terminated C string.
 		.Some(p) => unsafe sffi.StringFromC(p)
 		.None => ""
 	}
@@ -65,6 +68,7 @@ fun TestLiveTinyfdDylibAllSymbols(t: ^testing.Test) {
 		}
 	}
 	let resetFn = resetSym.AsFunc[() -> Unit]()
+	// SAFETY: `test_tinyfd_reset` is exported by the mock dylib with `() -> Unit` C ABI.
 	unsafe resetFn.Call()
 
 	// 1. tinyfd_openFileDialog (single + filter description)
@@ -224,6 +228,7 @@ fun TestLiveTrayDylibAllSymbolsAndCallbacks(t: ^testing.Test) {
 		}
 	}
 	let resetFn = resetSym.AsFunc[() -> Unit]()
+	// SAFETY: `test_tinyfd_reset` is exported by the mock dylib with `() -> Unit` C ABI.
 	unsafe resetFn.Call()
 
 	let cfg = TrayConfig.New("/app/tray.png")
