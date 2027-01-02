@@ -15,7 +15,7 @@
 
 ```toml
 [dependencies]
-"lin-community/dialogs" = "0.1.6"
+"lin-community/dialogs" = "0.1.10"
 ```
 
 ## 功能特性
